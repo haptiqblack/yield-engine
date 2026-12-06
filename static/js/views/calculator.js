@@ -17,11 +17,14 @@ import {
 import { hideTooltip, showTooltip } from "../charts.js";
 import {
   IconArrowsClockwise,
+  IconCaretDown,
   IconClock,
   IconLockSimple,
   IconLockSimpleOpen,
   IconX,
 } from "../icons.js";
+
+let closeWlCatMenuCleanup = null;
 
 const calcState = {
   data: null,
@@ -1504,6 +1507,38 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
   });
 
   const assetTypes = getAssetTypes();
+  const wlTypeCounts = new Map();
+  let wlUnassignedCount = 0;
+  for (const item of rawWl) {
+    if (item.category) {
+      wlTypeCounts.set(item.category, (wlTypeCounts.get(item.category) || 0) + 1);
+    } else {
+      wlUnassignedCount += 1;
+    }
+  }
+  const activeTypeObj = assetTypes.find((t) => t.name === calcState.watchlistCategory) || null;
+  const activeTypeLabel = calcState.watchlistCategory === "all"
+    ? "All Types"
+    : calcState.watchlistCategory === "__unassigned__"
+      ? "Unassigned"
+      : (activeTypeObj ? activeTypeObj.name : "All Types");
+  const activeTypeColor = calcState.watchlistCategory === "all"
+    ? null
+    : calcState.watchlistCategory === "__unassigned__"
+      ? "#64748b"
+      : (activeTypeObj ? activeTypeObj.color : null);
+
+  const typeDdOptions = [
+    { value: "all", label: "All Types", color: null, count: rawWl.length },
+    ...assetTypes.map((t) => ({
+      value: t.name,
+      label: t.name,
+      color: t.color,
+      count: wlTypeCounts.get(t.name) || 0,
+    })),
+    { value: "__unassigned__", label: "Unassigned", color: "#64748b", count: wlUnassignedCount },
+  ];
+
   const filteredWl = enrichedWl.filter((item) => {
     if (calcState.watchlistCategory === "__unassigned__") {
       if (item.category) return false;
@@ -1619,9 +1654,19 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
       <div class="calc-hero-top">
         <div class="calc-paycheck-box">
           <label class="section-label" for="calc-paycheck-input" style="margin-bottom:6px;">Paycheck Amount</label>
-          <div class="calc-paycheck-input-wrap">
-            <span class="calc-currency-prefix">$</span>
-            <input type="number" id="calc-paycheck-input" step="0.01" min="0" value="${summary.paycheck}" aria-label="Paycheck amount in dollars" />
+          <div class="stepper-ctrl calc-paycheck-input-wrap">
+            <button type="button" class="stepper-btn calc-paycheck-step-btn" data-paycheck-step="-1" title="Decrease by $50 (Shift: $100)" aria-label="Decrease paycheck amount">−</button>
+            <div class="calc-paycheck-field">
+              <span class="calc-currency-prefix">$</span>
+              <input type="number" id="calc-paycheck-input" class="stepper-input" step="0.01" min="0" value="${Number(summary.paycheck || 0).toFixed(2)}" aria-label="Paycheck amount in dollars" />
+            </div>
+            <button type="button" class="stepper-btn calc-paycheck-step-btn" data-paycheck-step="1" title="Increase by $50 (Shift: $100)" aria-label="Increase paycheck amount">+</button>
+          </div>
+          <div class="calc-paycheck-quick-row" aria-label="Quick add paycheck amount">
+            <button type="button" class="pill-btn calc-quick-add-btn" data-paycheck-add="25">+$25</button>
+            <button type="button" class="pill-btn calc-quick-add-btn" data-paycheck-add="50">+$50</button>
+            <button type="button" class="pill-btn calc-quick-add-btn" data-paycheck-add="100">+$100</button>
+            <button type="button" class="pill-btn calc-quick-add-btn" data-paycheck-add="1000">+$1,000</button>
           </div>
         </div>
 
@@ -1691,14 +1736,47 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
 
       <div class="filter-bar" style="margin-bottom:14px; padding:8px 12px;">
         <div class="filter-group">
-          <label class="filter-field">
-            Type:
-            <select id="calc-wl-cat">
-              <option value="all" ${calcState.watchlistCategory === "all" ? "selected" : ""}>All Types</option>
-              ${assetTypes.map((t) => `<option value="${escapeHtml(t.name)}" ${calcState.watchlistCategory === t.name ? "selected" : ""}>${escapeHtml(t.name)}</option>`).join("")}
-              <option value="__unassigned__" ${calcState.watchlistCategory === "__unassigned__" ? "selected" : ""}>Unassigned</option>
-            </select>
-          </label>
+          <div class="filter-field">
+            <span>Type:</span>
+            <div class="calc-type-dd" id="calc-wl-cat-dd">
+              <button
+                type="button"
+                class="calc-type-dd-trigger"
+                id="calc-wl-cat-btn"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+              >
+                <span class="calc-type-dd-trigger-main">
+                  ${activeTypeColor ? `<span class="calc-type-dd-dot" style="background:${escapeHtml(activeTypeColor)};"></span>` : ""}
+                  <span>${escapeHtml(activeTypeLabel)}</span>
+                </span>
+                ${IconCaretDown({ size: 14, className: "calc-type-dd-caret" })}
+              </button>
+              <div class="calc-type-dd-menu hidden" id="calc-wl-cat-menu" role="listbox" aria-label="Filter watchlist by type">
+                ${typeDdOptions.map((opt) => {
+                  const isActive = calcState.watchlistCategory === opt.value;
+                  return `
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected="${isActive ? "true" : "false"}"
+                      class="calc-type-dd-item ${isActive ? "active" : ""}"
+                      data-wl-cat-val="${escapeHtml(opt.value)}"
+                    >
+                      <span class="calc-type-dd-item-left">
+                        <span class="calc-type-dd-dot" style="${opt.color ? `background:${escapeHtml(opt.color)};` : "background:transparent; border:1px solid var(--border-strong);"}"></span>
+                        <span>${escapeHtml(opt.label)}</span>
+                      </span>
+                      <span class="calc-type-dd-item-right">
+                        <span class="calc-type-dd-count">${opt.count}</span>
+                        <span class="calc-type-dd-check" aria-hidden="true">${isActive ? "✓" : ""}</span>
+                      </span>
+                    </button>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          </div>
           <label class="filter-field">
             Search:
             <input type="text" id="calc-wl-search" placeholder="Ticker or name…" value="${escapeHtml(calcState.watchlistSearch)}" />
@@ -1740,7 +1818,35 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
       updateComputedDom(root);
       scheduleSaveConfig(root);
     };
+    paycheckInp.onblur = () => {
+      paycheckInp.value = Number(calcState.data.config.paycheck_amount || 0).toFixed(2);
+    };
   }
+  root.querySelectorAll("[data-paycheck-step]").forEach((btn) => {
+    btn.onclick = (e) => {
+      if (!paycheckInp) return;
+      const dir = Number(btn.dataset.paycheckStep || 0);
+      const stepSize = e.shiftKey ? 100 : (e.altKey ? 1 : 50);
+      const cur = Math.max(0, Number(calcState.data.config.paycheck_amount || 0));
+      const next = Math.max(0, Math.round((cur + dir * stepSize) * 100) / 100);
+      calcState.data.config.paycheck_amount = next;
+      paycheckInp.value = next.toFixed(2);
+      updateComputedDom(root);
+      scheduleSaveConfig(root);
+    };
+  });
+  root.querySelectorAll("[data-paycheck-add]").forEach((btn) => {
+    btn.onclick = () => {
+      if (!paycheckInp) return;
+      const addAmt = Number(btn.dataset.paycheckAdd || 0);
+      const cur = Math.max(0, Number(calcState.data.config.paycheck_amount || 0));
+      const next = Math.max(0, Math.round((cur + addAmt) * 100) / 100);
+      calcState.data.config.paycheck_amount = next;
+      paycheckInp.value = next.toFixed(2);
+      updateComputedDom(root);
+      scheduleSaveConfig(root);
+    };
+  });
 
   // Dual-bucket interactive slider
   const splitSlider = root.querySelector("#calc-split-slider");
@@ -1991,11 +2097,55 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
       renderCalculator(root, { reuseData: true });
     };
   });
-  const catSel = root.querySelector("#calc-wl-cat");
-  if (catSel) {
-    catSel.onchange = () => {
-      calcState.watchlistCategory = catSel.value;
-      renderCalculator(root, { reuseData: true });
+  if (closeWlCatMenuCleanup) {
+    closeWlCatMenuCleanup();
+    closeWlCatMenuCleanup = null;
+  }
+  const catDd = root.querySelector("#calc-wl-cat-dd");
+  const catBtn = root.querySelector("#calc-wl-cat-btn");
+  const catMenu = root.querySelector("#calc-wl-cat-menu");
+  if (catDd && catBtn && catMenu) {
+    const closeCatMenu = () => {
+      catDd.classList.remove("is-open");
+      catMenu.classList.add("hidden");
+      catBtn.setAttribute("aria-expanded", "false");
+    };
+    const openCatMenu = () => {
+      catDd.classList.add("is-open");
+      catMenu.classList.remove("hidden");
+      catBtn.setAttribute("aria-expanded", "true");
+    };
+    catBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (catMenu.classList.contains("hidden")) openCatMenu();
+      else closeCatMenu();
+    };
+    catMenu.querySelectorAll("[data-wl-cat-val]").forEach((optBtn) => {
+      optBtn.onclick = () => {
+        const nextVal = optBtn.dataset.wlCatVal || "all";
+        closeCatMenu();
+        if (nextVal !== calcState.watchlistCategory) {
+          calcState.watchlistCategory = nextVal;
+          renderCalculator(root, { reuseData: true });
+        }
+      };
+    });
+    const onDocClick = (e) => {
+      if (!catDd.isConnected) {
+        closeWlCatMenuCleanup?.();
+        closeWlCatMenuCleanup = null;
+        return;
+      }
+      if (!catDd.contains(e.target)) closeCatMenu();
+    };
+    const onDocKey = (e) => {
+      if (e.key === "Escape") closeCatMenu();
+    };
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onDocKey);
+    closeWlCatMenuCleanup = () => {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onDocKey);
     };
   }
   const searchInp = root.querySelector("#calc-wl-search");

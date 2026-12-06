@@ -232,6 +232,7 @@ def init_db() -> None:
             "tax_rate_roc": "0",
             "tax_rate_treasury": "24",
             "dividend_projection_mode": "latest",
+            "portfolio_name": "",
             "auth_enabled": "false",
             "auth_username": "",
             "auth_password_hash": "",

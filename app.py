@@ -292,6 +292,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/sync-status":
+                last_sf = db.get_setting("last_sync_at")
+                last_mkt = db.get_setting("last_market_sync_at")
+                raw_warns = db.get_setting("simplefin_last_errors", "[]")
+                try:
+                    warns = json.loads(raw_warns or "[]")
+                except Exception:
+                    warns = []
+                self._send_json({
+                    "last_sync": last_sf,
+                    "last_market_sync": last_mkt,
+                    "has_relevant_warnings": bool(warns),
+                })
+                return
+
             if path == "/api/dashboard":
                 self._send_json(analytics.get_dashboard(q.get("account_id")))
                 return
@@ -1031,6 +1046,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         raise ValueError("dividend_projection_mode must be latest, recent3, or ttm_capped.")
                     db.set_setting("dividend_projection_mode", pm)
                     updated["dividend_projection_mode"] = pm
+                if "portfolio_name" in body:
+                    pname = str(body.get("portfolio_name") or "").strip()[:48]
+                    db.set_setting("portfolio_name", pname)
+                    updated["portfolio_name"] = pname
                 self._send_json({"ok": True, "updated": updated})
                 return
 

@@ -30,24 +30,83 @@
           </button>
           <a href="#dashboard" class="brand-text" title="Yield Engine — Dashboard">Yield Engine</a>
         </div>
-        <nav id="main-nav" class="nav-tabs" aria-label="Primary Navigation">
-          <button class="nav-tab active" data-tab="dashboard">Dashboard</button>
-          <button class="nav-tab" data-tab="positions">Positions</button>
-          <button class="nav-tab" data-tab="transactions">Transactions</button>
-          <button class="nav-tab" data-tab="cashflow">Cash Flow</button>
-          <button class="nav-tab" data-tab="dividends">Dividends</button>
-          <button class="nav-tab" data-tab="monthclose">Month Close</button>
-          <button class="nav-tab" data-tab="ledger">Ledger</button>
-          <button class="nav-tab" data-tab="reports">Reports</button>
-          <button class="nav-tab" data-tab="calculator">Calculator</button>
-        </nav>
       </div>
 
+      <nav id="main-nav" class="nav-tabs" aria-label="Primary Navigation">
+        <button class="nav-tab active" data-tab="dashboard">Dashboard</button>
+        <button class="nav-tab" data-tab="positions">Positions</button>
+        <button class="nav-tab" data-tab="transactions">Transactions</button>
+        <button class="nav-tab" data-tab="cashflow">Cash Flow</button>
+        <button class="nav-tab" data-tab="dividends">Dividends</button>
+        <button class="nav-tab" data-tab="monthclose">Month Close</button>
+        <button class="nav-tab" data-tab="ledger">Ledger</button>
+        <button class="nav-tab" data-tab="reports">Reports</button>
+        <button class="nav-tab" data-tab="calculator">Calculator</button>
+      </nav>
+
       <div class="topbar-right">
-        <span id="sync-age-pill" class="status-pill status-ok" title="Last sync timestamp">
-          <span class="dot"></span>
-          <span id="sync-age-text">Ready</span>
-        </span>
+        <div id="sync-menu-wrap" class="topbar-dd">
+          <button id="sync-age-pill" type="button" class="status-pill status-ok topbar-dd-trigger" aria-haspopup="true" aria-expanded="false" title="Sync status &amp; actions">
+            <span class="dot"></span>
+            <span id="sync-age-text">Ready</span>
+            <svg class="ph-icon topbar-dd-caret" viewBox="0 0 256 256" width="12" height="12" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/>
+            </svg>
+          </button>
+          <div id="sync-popover" class="topbar-popover hidden" role="menu" aria-label="Sync status and actions">
+            <div class="tp-section">
+              <div class="tp-section-label">Last Synced</div>
+              <div class="tp-meta-row">
+                <span>SimpleFIN Bridge</span>
+                <strong id="sync-pop-sf-time">Never</strong>
+              </div>
+              <div class="tp-meta-row">
+                <span>Market Quotes</span>
+                <strong id="sync-pop-mkt-time">Never</strong>
+              </div>
+            </div>
+            <div class="tp-section tp-admin-only">
+              <button id="btn-sync-all" type="button" class="tp-item tp-item-accent" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon icon-sync" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/>
+                  </svg>
+                  <span>Sync All</span>
+                </span>
+                <span class="tp-item-sub">SimpleFIN + Market</span>
+              </button>
+              <button id="btn-sync-market" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon icon-sync" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/>
+                  </svg>
+                  <span>Sync Market</span>
+                </span>
+                <span class="tp-item-sub">Quotes &amp; dividends</span>
+              </button>
+              <button id="btn-sync-simplefin" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon icon-sync" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37Z"/>
+                  </svg>
+                  <span>Sync SimpleFIN</span>
+                </span>
+                <span class="tp-item-sub">Holdings &amp; activity</span>
+              </button>
+            </div>
+            <div class="tp-section tp-admin-only">
+              <button id="btn-sync-history" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/>
+                  </svg>
+                  <span>Sync History</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <button id="btn-cmd-palette" type="button" class="cmd-trigger" title="Search &amp; jump (⌘K / Ctrl+K)" aria-label="Open command palette">
           <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
             <path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/>
@@ -55,38 +114,103 @@
           <span class="cmd-trigger-label">Search</span>
           <kbd class="cmd-kbd">⌘K</kbd>
         </button>
-        <button id="btn-sync-history" class="icon-btn" title="View Sync History" aria-label="View sync history">
-          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/>
-          </svg>
-        </button>
-        <button id="btn-sync-all" class="btn btn-secondary btn-sm" title="Sync SimpleFIN + Market Quotes">
-          <svg class="ph-icon icon-sync" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/>
-          </svg>
-          <span>Sync All</span>
-        </button>
-        <button id="btn-privacy" class="icon-btn" title="Toggle Privacy Mode (Mask Dollars)" aria-label="Toggle privacy mode">
-          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z"/>
-          </svg>
-        </button>
-        <button id="btn-wide" class="icon-btn" title="Toggle Full-Width Ultrawide Layout" aria-label="Toggle full-width layout">
-          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M216,48V96a8,8,0,0,1-16,0V67.31l-42.34,42.35a8,8,0,0,1-11.32-11.32L188.69,56H160a8,8,0,0,1,0-16h48A8,8,0,0,1,216,48ZM98.34,146.34,56,188.69V160a8,8,0,0,0-16,0v48a8,8,0,0,0,8,8H96a8,8,0,0,0,0-16H67.31l42.35-42.34a8,8,0,0,0-11.32-11.32ZM208,152a8,8,0,0,0-8,8v28.69l-42.34-42.35a8,8,0,0,0-11.32,11.32L188.69,200H160a8,8,0,0,0,0,16h48a8,8,0,0,0,8-8V160A8,8,0,0,0,208,152ZM67.31,56H96a8,8,0,0,0,0-16H48a8,8,0,0,0-8,8V96a8,8,0,0,0,16,0V67.31l42.34,42.35a8,8,0,0,0,11.32-11.32Z"/>
-          </svg>
-        </button>
-        <button id="btn-auth-lock" class="icon-btn" title="Security &amp; Access Lock" aria-label="Security and access lock">
-          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Z"/>
-          </svg>
-        </button>
-        <button id="btn-connections" type="button" class="icon-btn" title="Connections &amp; Settings" aria-label="Connections and settings">
-          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
-            <path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/>
-          </svg>
-        </button>
-        <div id="avatar-pill" class="avatar-pill" role="button" tabindex="0" title="Yield Engine — Profile &amp; Settings">YE</div>
+
+        <div id="lock-menu-wrap" class="topbar-dd">
+          <button id="btn-auth-lock" type="button" class="icon-btn" aria-haspopup="true" aria-expanded="false" title="Security &amp; Access Lock" aria-label="Security and access lock">
+            <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Z"/>
+            </svg>
+          </button>
+          <div id="lock-popover" class="topbar-popover hidden" role="menu" aria-label="Access security status">
+            <div class="tp-section">
+              <div class="tp-section-label">Access Security</div>
+              <div class="tp-meta-row">
+                <span>Status</span>
+                <span id="lock-pop-status" class="badge badge-amber">Unlocked</span>
+              </div>
+              <div class="tp-meta-row">
+                <span>Transport</span>
+                <span id="lock-pop-https" class="badge badge-gray">HTTP (Local)</span>
+              </div>
+              <div class="tp-meta-row">
+                <span>Account</span>
+                <strong id="lock-pop-user">Local Only</strong>
+              </div>
+            </div>
+            <div class="tp-section">
+              <button id="btn-lock-settings" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/>
+                  </svg>
+                  <span>Security Settings</span>
+                </span>
+              </button>
+              <button id="btn-lock-action" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <span id="lock-action-icon" class="tp-icon-slot"></span>
+                  <span id="lock-action-label">Enable Access Lock</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="profile-menu-wrap" class="topbar-dd">
+          <button id="avatar-pill" type="button" class="avatar-pill" aria-haspopup="true" aria-expanded="false" title="Profile &amp; Settings">YE</button>
+          <div id="profile-popover" class="topbar-popover hidden" role="menu" aria-label="Profile and settings">
+            <div class="tp-profile-head">
+              <div id="profile-pop-avatar" class="user-avatar user-avatar-sm">YE</div>
+              <div class="tp-profile-info">
+                <div id="profile-pop-name" class="tp-profile-name">Yield Engine</div>
+                <div id="profile-pop-sub" class="tp-profile-sub">Local Mode</div>
+              </div>
+              <span id="profile-pop-role" class="badge badge-gray">Unlocked</span>
+            </div>
+            <div class="tp-section">
+              <button id="btn-privacy" type="button" class="tp-item tp-toggle-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Toggle Privacy Mode (Mask Dollars)">
+                <span class="tp-item-left">
+                  <span id="privacy-icon" class="tp-icon-slot"></span>
+                  <span>Hide Financial Data</span>
+                </span>
+                <span class="tp-switch-pill" id="privacy-pill-state">Off</span>
+              </button>
+              <button id="btn-wide" type="button" class="tp-item tp-toggle-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" title="Toggle Full-Width Ultrawide Layout">
+                <span class="tp-item-left">
+                  <span id="wide-icon" class="tp-icon-slot"></span>
+                  <span>Expand Full Width</span>
+                </span>
+                <span class="tp-switch-pill" id="wide-pill-state">Off</span>
+              </button>
+            </div>
+            <div class="tp-section">
+              <button id="btn-profile-settings" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M230.92,212c-15.23-26.33-38.7-45.21-66.09-54.16a72,72,0,1,0-73.66,0C63.78,166.78,40.31,185.66,25.08,212a8,8,0,1,0,13.85,8c18.84-32.56,52.14-52,89.07-52s70.23,19.44,89.07,52a8,8,0,1,0,13.85-8ZM72,96a56,56,0,1,1,56,56A56.06,56.06,0,0,1,72,96Z"/>
+                  </svg>
+                  <span>Profile Settings</span>
+                </span>
+              </button>
+              <button id="btn-connections" type="button" class="tp-item tp-admin-only" role="menuitem">
+                <span class="tp-item-left">
+                  <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+                    <path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/>
+                  </svg>
+                  <span>Settings</span>
+                </span>
+              </button>
+            </div>
+            <div class="tp-section hidden" id="profile-signout-section">
+              <button id="btn-profile-signout" type="button" class="tp-item" role="menuitem">
+                <span class="tp-item-left">
+                  <span id="profile-signout-icon" class="tp-icon-slot"></span>
+                  <span>Sign Out</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </header>

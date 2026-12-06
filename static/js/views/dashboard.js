@@ -48,7 +48,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
   const perf = data.performance;
   const ma = data.margin_analytics || {};
   const sleeves = data.sleeves || [];
-  updateTopSyncPill(bs.last_sync || bs.last_market_sync, bs.has_relevant_warnings);
+  updateTopSyncPill(bs.last_sync, bs.has_relevant_warnings, bs.last_market_sync);
 
   const signCls = (v) => (v === null || v === undefined ? "muted" : v >= 0 ? "pos" : "neg");
 
@@ -164,7 +164,8 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
       <span class="sleeve-stats">${s.capital_pct.toFixed(1)}% cap, ${s.income_pct.toFixed(1)}% inc</span>
     </button>
   `).join("");
-  const sleeveRowsHtml = sleeves.filter((s) => s.count > 0).map((s) => `
+  const activeSleeves = sleeves.filter((s) => s.count > 0);
+  const sleeveRowsHtml = activeSleeves.map((s) => `
     <tr class="clickable" data-sleeve-nav="${escapeHtml(s.name)}" title="Click to filter Positions by ${escapeHtml(s.name)}">
       <td>
         <div style="display:flex; align-items:center; gap:7px;">
@@ -181,6 +182,30 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
       <td class="num ${signCls(s.total_return)}">${fmtMoney(s.total_return, { signed: true })}</td>
     </tr>
   `).join("");
+
+  const sleeveTotalCount = activeSleeves.reduce((acc, s) => acc + Number(s.count || 0), 0);
+  const sleeveTotalValue = activeSleeves.reduce((acc, s) => acc + Number(s.market_value || 0), 0);
+  const sleeveTotalCapPct = activeSleeves.reduce((acc, s) => acc + Number(s.capital_pct || 0), 0);
+  const sleeveTotalProjInc = activeSleeves.reduce((acc, s) => acc + Number(s.proj_annual_div || 0), 0);
+  const sleeveTotalIncPct = activeSleeves.reduce((acc, s) => acc + Number(s.income_pct || 0), 0);
+  const sleeveBlendedYield = sleeveTotalValue > 0 ? (sleeveTotalProjInc / sleeveTotalValue) * 100 : 0;
+  const hasSleeveReturn = activeSleeves.some((s) => s.total_return !== null && s.total_return !== undefined);
+  const sleeveTotalReturn = hasSleeveReturn
+    ? activeSleeves.reduce((acc, s) => acc + Number(s.total_return || 0), 0)
+    : null;
+  const sleeveTotalRowHtml = activeSleeves.length > 0
+    ? `
+      <tr class="total-row">
+        <td><strong>Total</strong> <span class="muted" style="font-size:12px;">(${sleeveTotalCount})</span></td>
+        <td class="num"><strong>${fmtMoney(sleeveTotalValue)}</strong></td>
+        <td class="num">${sleeveTotalCapPct.toFixed(1)}%</td>
+        <td class="num pos">${fmtMoney(sleeveTotalProjInc)}/yr</td>
+        <td class="num"><strong>${sleeveTotalIncPct.toFixed(1)}%</strong></td>
+        <td class="num">${sleeveBlendedYield.toFixed(1)}%</td>
+        <td class="num ${signCls(sleeveTotalReturn)}">${fmtMoney(sleeveTotalReturn, { signed: true })}</td>
+      </tr>
+    `
+    : "";
 
   const tipBtn = (key) => {
     const isOpen = dashOpenTips.has(key);
@@ -246,10 +271,21 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
   const sc = computeScenario(stressShockPct);
   const scBadge = sc.status === "Safe" ? "badge-green" : sc.status === "Watch" ? "badge-amber" : "badge-red";
 
+  const portfolioName = String(data.portfolio_name || "").trim();
+  const isReadOnly = Boolean(state.auth?.enabled && state.auth?.role === "readonly");
+
   root.innerHTML = `
     <div class="page-header">
-      <div>
+      <div class="dash-title-row" id="dash-title-wrap">
         <h1 class="page-title">Portfolio</h1>
+        ${
+          portfolioName
+            ? `<span class="dash-name-sep" aria-hidden="true">·</span>
+               <button type="button" class="dash-portfolio-name ${isReadOnly ? "is-readonly" : ""}" id="dash-edit-name-btn" ${isReadOnly ? "disabled" : 'title="Click to rename portfolio"'}>${escapeHtml(portfolioName)}</button>`
+            : (!isReadOnly
+                ? `<button type="button" class="dash-add-name-btn" id="dash-edit-name-btn" title="Add a name next to Portfolio">+ Add Name</button>`
+                : "")
+        }
       </div>
       <div class="page-actions">
         <select id="dash-acct" aria-label="Select account to view">${acctOpts}</select>
@@ -458,7 +494,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
               <th class="num">Total Return</th>
             </tr>
           </thead>
-          <tbody>${sleeveRowsHtml}</tbody>
+          <tbody>${sleeveRowsHtml}${sleeveTotalRowHtml}</tbody>
         </table>
       </div>
     </section>
@@ -561,6 +597,51 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
   if (impTop) impTop.onclick = () => openCsvImportModal(data.accounts, () => renderDashboard(root));
   const impBan = root.querySelector("#dash-import-btn");
   if (impBan) impBan.onclick = () => openCsvImportModal(data.accounts, () => renderDashboard(root));
+
+  const editNameBtn = root.querySelector("#dash-edit-name-btn");
+  const titleWrap = root.querySelector("#dash-title-wrap");
+  if (editNameBtn && titleWrap && !isReadOnly) {
+    editNameBtn.onclick = () => {
+      titleWrap.innerHTML = `
+        <h1 class="page-title">Portfolio</h1>
+        <form id="dash-name-form" class="dash-name-form">
+          <input type="text" id="dash-name-input" maxlength="48" value="${escapeHtml(portfolioName)}" placeholder="Portfolio name (blank to clear)" aria-label="Portfolio name" />
+          <button type="submit" class="btn btn-primary btn-sm" id="dash-name-save">Save</button>
+          <button type="button" class="btn btn-sm" id="dash-name-cancel">Cancel</button>
+        </form>
+      `;
+      const inp = titleWrap.querySelector("#dash-name-input");
+      inp?.focus();
+      inp?.select();
+      const cancelEdit = () => renderDashboard(root, { reuseData: true });
+      titleWrap.querySelector("#dash-name-cancel").onclick = cancelEdit;
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          cancelEdit();
+        }
+      });
+      titleWrap.querySelector("#dash-name-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const saveBtn = titleWrap.querySelector("#dash-name-save");
+        const nextName = String(inp?.value || "").trim();
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+          const res = await apiFetch("/api/settings", {
+            method: "PUT",
+            body: { portfolio_name: nextName },
+          });
+          const savedName = res?.updated?.portfolio_name ?? nextName;
+          if (lastFetch.data) lastFetch.data.portfolio_name = savedName;
+          showToast(savedName ? `Portfolio named "${savedName}".` : "Portfolio name cleared.", "success");
+          await renderDashboard(root, { reuseData: true });
+        } catch (err) {
+          showToast(err.message, "error");
+          if (saveBtn) saveBtn.disabled = false;
+        }
+      };
+    };
+  }
 
   root.querySelectorAll("th.sortable").forEach((th) => {
     th.onclick = () => {

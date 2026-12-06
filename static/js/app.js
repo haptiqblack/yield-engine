@@ -31,6 +31,11 @@ export const state = {
   wide: localStorage.getItem("rh_wide") === "1",
   logoStyle: localStorage.getItem("ye_logo_style") === "solid" ? "solid" : "dark",
   renderSeq: 0,
+  syncMeta: {
+    last_sync: null,
+    last_market_sync: null,
+    has_relevant_warnings: false,
+  },
   auth: {
     enabled: false,
     authenticated: true,
@@ -1126,19 +1131,64 @@ export function openCheckpointModal(accounts = [], defaultDate = "", onSaved) {
   );
 }
 
-export function updateTopSyncPill(syncIso, hasRelevantWarnings = false) {
+export function updateTopSyncPill(syncIso, hasRelevantWarnings = false, marketSyncIso = undefined) {
+  if (syncIso !== undefined) state.syncMeta.last_sync = syncIso;
+  if (marketSyncIso !== undefined) state.syncMeta.last_market_sync = marketSyncIso;
+  state.syncMeta.has_relevant_warnings = Boolean(hasRelevantWarnings);
+
+  const sfIso = state.syncMeta.last_sync;
+  const mktIso = state.syncMeta.last_market_sync;
+  const sfTs = sfIso ? new Date(sfIso).getTime() : 0;
+  const mktTs = mktIso ? new Date(mktIso).getTime() : 0;
+  const latestIso = (Number.isFinite(mktTs) && mktTs > (Number.isFinite(sfTs) ? sfTs : 0)) ? mktIso : (sfIso || mktIso);
+
   const pill = document.getElementById("sync-age-pill");
   const txt = document.getElementById("sync-age-text");
-  if (!pill || !txt) return;
-  if (!syncIso) {
-    txt.textContent = "Not synced";
-    pill.className = "status-pill status-warn";
-    return;
+  if (pill && txt) {
+    if (!latestIso) {
+      txt.textContent = "Not synced";
+      pill.className = "status-pill status-warn topbar-dd-trigger";
+      pill.title = "No sync recorded yet — click for sync options";
+    } else {
+      txt.textContent = fmtRelativeTime(latestIso);
+      const ageHrs = (Date.now() - new Date(latestIso).getTime()) / 3600000;
+      pill.className = (ageHrs > 26 || state.syncMeta.has_relevant_warnings)
+        ? "status-pill status-warn topbar-dd-trigger"
+        : "status-pill status-ok topbar-dd-trigger";
+      pill.title = `Last sync: ${new Date(latestIso).toLocaleString()}${state.syncMeta.has_relevant_warnings ? " (Sync warning — see Settings)" : ""}`;
+    }
   }
-  txt.textContent = fmtRelativeTime(syncIso);
-  const ageHrs = (Date.now() - new Date(syncIso).getTime()) / 3600000;
-  pill.className = (ageHrs > 26 || hasRelevantWarnings) ? "status-pill status-warn" : "status-pill status-ok";
-  pill.title = `Last sync: ${new Date(syncIso).toLocaleString()}${hasRelevantWarnings ? " (Sync warning — see Connections)" : ""}`;
+
+  const sfEl = document.getElementById("sync-pop-sf-time");
+  if (sfEl) {
+    sfEl.textContent = sfIso ? fmtRelativeTime(sfIso) : "Never";
+    sfEl.title = sfIso ? new Date(sfIso).toLocaleString() : "Not synced yet";
+  }
+  const mktEl = document.getElementById("sync-pop-mkt-time");
+  if (mktEl) {
+    mktEl.textContent = mktIso ? fmtRelativeTime(mktIso) : "Never";
+    mktEl.title = mktIso ? new Date(mktIso).toLocaleString() : "Not synced yet";
+  }
+}
+
+async function refreshSyncStatus() {
+  try {
+    const res = await apiFetch("/api/sync-status");
+    updateTopSyncPill(res.last_sync ?? null, Boolean(res.has_relevant_warnings), res.last_market_sync ?? null);
+  } catch { /* ignore */ }
+}
+
+function closeTopbarPopovers() {
+  const pairs = [
+    ["sync-menu-wrap", "sync-popover", "sync-age-pill"],
+    ["lock-menu-wrap", "lock-popover", "btn-auth-lock"],
+    ["profile-menu-wrap", "profile-popover", "avatar-pill"],
+  ];
+  for (const [wrapId, popId, btnId] of pairs) {
+    document.getElementById(wrapId)?.classList.remove("is-open");
+    document.getElementById(popId)?.classList.add("hidden");
+    document.getElementById(btnId)?.setAttribute("aria-expanded", "false");
+  }
 }
 
 const MOBILE_MORE_TABS = new Set(["transactions", "monthclose", "ledger", "reports", "calculator", "connections"]);
@@ -1206,6 +1256,7 @@ export function switchTab(tabName) {
     moreBtn.classList.toggle("active", MOBILE_MORE_TABS.has(target));
   }
   syncNavLenses();
+  closeTopbarPopovers();
   closeModal();
   closeMobileMoreSheet();
   hideTooltip();
@@ -1253,41 +1304,101 @@ const UNLOCKED_SVG = IconLockSimpleOpen({ size: 16 });
 
 function updateAuthUI() {
   const lockBtn = document.getElementById("btn-auth-lock");
+  const lockPopStatus = document.getElementById("lock-pop-status");
+  const lockPopHttps = document.getElementById("lock-pop-https");
+  const lockPopUser = document.getElementById("lock-pop-user");
+  const lockActionIcon = document.getElementById("lock-action-icon");
+  const lockActionLabel = document.getElementById("lock-action-label");
+  const profSignoutSec = document.getElementById("profile-signout-section");
+  const profSignoutIcon = document.getElementById("profile-signout-icon");
   const avatar = document.getElementById("avatar-pill");
-  const isReadOnly = Boolean(state.auth?.enabled && state.auth?.role === "readonly");
+  const popAvatar = document.getElementById("profile-pop-avatar");
+  const popName = document.getElementById("profile-pop-name");
+  const popSub = document.getElementById("profile-pop-sub");
+  const popRole = document.getElementById("profile-pop-role");
+
+  const enabled = Boolean(state.auth?.enabled);
+  const httpsActive = Boolean(state.auth?.transport_secure);
+  const isReadOnly = Boolean(enabled && state.auth?.role === "readonly");
   document.body.classList.toggle("role-readonly", isReadOnly);
 
   if (lockBtn) {
-    const enabled = Boolean(state.auth?.enabled);
     lockBtn.classList.toggle("locked", enabled);
     lockBtn.innerHTML = enabled ? LOCKED_SVG : UNLOCKED_SVG;
     const roleLabel = isReadOnly ? "Read-Only" : "Primary Admin";
     const label = enabled
-      ? `Signed in as ${state.auth.display_name || state.auth.username || "user"} (${roleLabel}) — Click to Sign Out`
-      : "Access Lock Off — Click to set Username & Password";
+      ? `Protected (${state.auth.username || "user"}, ${roleLabel}) — Security & Access`
+      : "Access Lock Off — Security & Access";
     lockBtn.title = label;
     lockBtn.setAttribute("aria-label", label);
   }
+  if (lockPopStatus) {
+    lockPopStatus.className = enabled ? "badge badge-green" : "badge badge-amber";
+    lockPopStatus.textContent = enabled ? "Locked" : "Unlocked";
+  }
+  if (lockPopHttps) {
+    lockPopHttps.className = httpsActive ? "badge badge-green" : "badge badge-gray";
+    lockPopHttps.textContent = httpsActive ? "HTTPS" : "HTTP (Local)";
+  }
+  if (lockPopUser) {
+    lockPopUser.textContent = (enabled && state.auth?.username) ? `@${state.auth.username}` : "Local Only";
+  }
+  if (lockActionIcon) lockActionIcon.innerHTML = enabled ? LOCKED_SVG : UNLOCKED_SVG;
+  if (lockActionLabel) lockActionLabel.textContent = enabled ? "Sign Out" : "Enable Access Lock";
+  if (profSignoutSec) profSignoutSec.classList.toggle("hidden", !enabled);
+  if (profSignoutIcon) profSignoutIcon.innerHTML = LOCKED_SVG;
+
+  const displayLabel = (enabled && state.auth?.username)
+    ? (state.auth.display_name || state.auth.username)
+    : "Yield Engine";
+  const parts = displayLabel.trim().split(/\s+/).filter(Boolean);
+  const initials = (enabled && state.auth?.username)
+    ? (parts.length >= 2 ? `${parts[0][0]}${parts[1][0]}`.toUpperCase() : displayLabel.slice(0, 2).toUpperCase())
+    : "YE";
+
   if (avatar) {
-    if (state.auth?.enabled && state.auth?.username) {
-      const displayLabel = state.auth.display_name || state.auth.username;
+    if (enabled && state.auth?.username) {
       const roleLabel = isReadOnly ? "Read-Only" : "Primary Admin";
       if (state.auth.avatar_data) {
         avatar.classList.add("has-photo");
         avatar.innerHTML = `<img src="${escapeHtml(state.auth.avatar_data)}" alt="${escapeHtml(displayLabel)}" class="avatar-pill-img" />`;
       } else {
         avatar.classList.remove("has-photo");
-        const parts = displayLabel.trim().split(/\s+/);
-        const initials = parts.length >= 2
-          ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-          : displayLabel.slice(0, 2).toUpperCase();
         avatar.textContent = initials || "YE";
       }
-      avatar.title = `Signed in as ${displayLabel} (${roleLabel}) — Click for Profile & Users`;
+      avatar.title = `${displayLabel} (${roleLabel}) — Profile & Settings`;
     } else {
       avatar.classList.remove("has-photo");
       avatar.textContent = "YE";
-      avatar.title = "Settings & Users";
+      avatar.title = "Profile & Settings";
+    }
+  }
+
+  if (popAvatar) {
+    if (enabled && state.auth?.avatar_data) {
+      popAvatar.classList.add("has-photo");
+      popAvatar.innerHTML = `<img src="${escapeHtml(state.auth.avatar_data)}" alt="${escapeHtml(displayLabel)}" />`;
+    } else {
+      popAvatar.classList.remove("has-photo");
+      popAvatar.textContent = initials || "YE";
+    }
+  }
+  if (popName) popName.textContent = displayLabel;
+  if (popSub) {
+    popSub.textContent = (enabled && state.auth?.username)
+      ? `@${state.auth.username}`
+      : "Local Mode (Unlocked)";
+  }
+  if (popRole) {
+    if (!enabled) {
+      popRole.className = "badge badge-gray";
+      popRole.textContent = "Unlocked";
+    } else if (isReadOnly) {
+      popRole.className = "badge badge-blue";
+      popRole.textContent = "Read-Only";
+    } else {
+      popRole.className = "badge badge-green";
+      popRole.textContent = "Admin";
     }
   }
 }
@@ -1388,19 +1499,65 @@ async function initShell() {
   }
   if (state.wide) document.body.classList.add("wide-layout");
 
-  const connBtn = document.getElementById("btn-connections");
-  if (connBtn) {
-    connBtn.onclick = () => switchTab("connections");
+  const togglePopover = (wrapId, popId, btnId, onOpen) => {
+    const wrap = document.getElementById(wrapId);
+    const pop = document.getElementById(popId);
+    const btn = document.getElementById(btnId);
+    if (!wrap || !pop || !btn) return;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = pop.classList.contains("hidden");
+      closeTopbarPopovers();
+      if (willOpen) {
+        wrap.classList.add("is-open");
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        if (onOpen) onOpen();
+      }
+    };
+  };
+
+  togglePopover("sync-menu-wrap", "sync-popover", "sync-age-pill", () => {
+    refreshSyncStatus();
+  });
+  togglePopover("lock-menu-wrap", "lock-popover", "btn-auth-lock");
+  togglePopover("profile-menu-wrap", "profile-popover", "avatar-pill");
+
+  document.addEventListener("click", (e) => {
+    const syncWrap = document.getElementById("sync-menu-wrap");
+    const lockWrap = document.getElementById("lock-menu-wrap");
+    const profWrap = document.getElementById("profile-menu-wrap");
+    if (
+      (syncWrap && syncWrap.contains(e.target))
+      || (lockWrap && lockWrap.contains(e.target))
+      || (profWrap && profWrap.contains(e.target))
+    ) {
+      return;
+    }
+    closeTopbarPopovers();
+  });
+
+  const lockSettingsBtn = document.getElementById("btn-lock-settings");
+  if (lockSettingsBtn) {
+    lockSettingsBtn.onclick = () => {
+      closeTopbarPopovers();
+      openSettingsSection("users");
+    };
   }
 
-  const avatarPill = document.getElementById("avatar-pill");
-  if (avatarPill) {
-    avatarPill.onclick = () => openSettingsSection("users");
-    avatarPill.onkeydown = (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openSettingsSection("users");
-      }
+  const connBtn = document.getElementById("btn-connections");
+  if (connBtn) {
+    connBtn.onclick = () => {
+      closeTopbarPopovers();
+      openSettingsSection("connections");
+    };
+  }
+
+  const profileSettingsBtn = document.getElementById("btn-profile-settings");
+  if (profileSettingsBtn) {
+    profileSettingsBtn.onclick = () => {
+      closeTopbarPopovers();
+      openSettingsSection("users");
     };
   }
 
@@ -1431,13 +1588,23 @@ async function initShell() {
     openSyncHistoryModal();
   });
 
-  document.getElementById("btn-sync-history").onclick = openSyncHistoryModal;
+  document.getElementById("btn-sync-history").onclick = () => {
+    closeTopbarPopovers();
+    openSyncHistoryModal();
+  };
 
   const privacyBtn = document.getElementById("btn-privacy");
+  const privacyIcon = document.getElementById("privacy-icon");
+  const privacyStatePill = document.getElementById("privacy-pill-state");
   const syncPrivacyBtn = () => {
     privacyBtn.classList.toggle("active", state.privacy);
     privacyBtn.setAttribute("aria-pressed", state.privacy ? "true" : "false");
-    privacyBtn.innerHTML = state.privacy ? IconEyeSlash({ size: 16 }) : IconEye({ size: 16 });
+    privacyBtn.setAttribute("aria-checked", state.privacy ? "true" : "false");
+    if (privacyIcon) privacyIcon.innerHTML = state.privacy ? IconEyeSlash({ size: 16 }) : IconEye({ size: 16 });
+    if (privacyStatePill) {
+      privacyStatePill.textContent = state.privacy ? "On" : "Off";
+      privacyStatePill.classList.toggle("is-on", state.privacy);
+    }
   };
   syncPrivacyBtn();
   privacyBtn.onclick = () => {
@@ -1448,10 +1615,17 @@ async function initShell() {
   };
 
   const wideBtn = document.getElementById("btn-wide");
+  const wideIcon = document.getElementById("wide-icon");
+  const wideStatePill = document.getElementById("wide-pill-state");
   const syncWideBtn = () => {
     wideBtn.classList.toggle("active", state.wide);
     wideBtn.setAttribute("aria-pressed", state.wide ? "true" : "false");
-    wideBtn.innerHTML = state.wide ? IconArrowsIn({ size: 16 }) : IconArrowsOut({ size: 16 });
+    wideBtn.setAttribute("aria-checked", state.wide ? "true" : "false");
+    if (wideIcon) wideIcon.innerHTML = state.wide ? IconArrowsIn({ size: 16 }) : IconArrowsOut({ size: 16 });
+    if (wideStatePill) {
+      wideStatePill.textContent = state.wide ? "On" : "Off";
+      wideStatePill.classList.toggle("is-on", state.wide);
+    }
   };
   syncWideBtn();
   wideBtn.onclick = () => {
@@ -1463,23 +1637,25 @@ async function initShell() {
     renderCurrentTab({ animate: false, scrollTop: false, reuseData: true });
   };
 
-  const lockBtn = document.getElementById("btn-auth-lock");
-  if (lockBtn) {
-    lockBtn.onclick = async () => {
-      if (state.auth?.enabled) {
-        try {
-          await apiFetch("/api/auth/logout", { method: "POST" });
-        } catch { /* ignore */ }
-        state.auth = { ...state.auth, authenticated: false };
-        updateAuthUI();
-        const root = document.getElementById("view-root");
-        if (root) root.innerHTML = "";
-        showAuthGate("Signed out. Enter your credentials to unlock.");
-      } else {
-        openSettingsSection("users");
-      }
-    };
-  }
+  const handleAuthAction = async () => {
+    closeTopbarPopovers();
+    if (state.auth?.enabled) {
+      try {
+        await apiFetch("/api/auth/logout", { method: "POST" });
+      } catch { /* ignore */ }
+      state.auth = { ...state.auth, authenticated: false };
+      updateAuthUI();
+      const root = document.getElementById("view-root");
+      if (root) root.innerHTML = "";
+      showAuthGate("Signed out. Enter your credentials to unlock.");
+    } else {
+      openSettingsSection("users");
+    }
+  };
+  const lockActionBtn = document.getElementById("btn-lock-action");
+  if (lockActionBtn) lockActionBtn.onclick = handleAuthAction;
+  const profileSignoutBtn = document.getElementById("btn-profile-signout");
+  if (profileSignoutBtn) profileSignoutBtn.onclick = handleAuthAction;
 
   const pwToggle = document.getElementById("auth-pw-toggle");
   const pwInput = document.getElementById("auth-password");
@@ -1512,6 +1688,7 @@ async function initShell() {
         state.auth = res.auth || { enabled: true, authenticated: true };
         updateAuthUI();
         hideAuthGate();
+        refreshSyncStatus();
         const h = location.hash.replace("#", "").toLowerCase();
         switchTab(TABS[h] ? h : "dashboard");
       } catch (err) {
@@ -1526,24 +1703,37 @@ async function initShell() {
     };
   }
 
-  document.getElementById("btn-sync-all").onclick = async () => {
-    const btn = document.getElementById("btn-sync-all");
-    const icon = btn.querySelector(".icon-sync");
-    btn.disabled = true;
-    icon.classList.add("spin");
+  const runTopbarSync = async (mode, triggerBtn) => {
+    const syncBtns = [
+      document.getElementById("btn-sync-all"),
+      document.getElementById("btn-sync-market"),
+      document.getElementById("btn-sync-simplefin"),
+    ].filter(Boolean);
+    const icon = triggerBtn?.querySelector(".icon-sync");
+    syncBtns.forEach((b) => { b.disabled = true; });
+    if (icon) icon.classList.add("spin");
     try {
-      const res = await apiFetch("/api/sync", { method: "POST", body: { mode: "all" } });
+      const res = await apiFetch("/api/sync", { method: "POST", body: { mode } });
       const sfMsg = res?.results?.simplefin?.message || "";
       const qMsg = res?.results?.market_data?.message || "";
       showToast([sfMsg, qMsg].filter(Boolean).join("; ") || "Sync finished.", "success");
+      await refreshSyncStatus();
+      closeTopbarPopovers();
       await renderCurrentTab();
     } catch (err) {
       showToast(`Sync failed: ${err.message}`, "error");
     } finally {
-      btn.disabled = false;
-      icon.classList.remove("spin");
+      syncBtns.forEach((b) => { b.disabled = false; });
+      if (icon) icon.classList.remove("spin");
     }
   };
+
+  const syncAllBtn = document.getElementById("btn-sync-all");
+  if (syncAllBtn) syncAllBtn.onclick = () => runTopbarSync("all", syncAllBtn);
+  const syncMktBtn = document.getElementById("btn-sync-market");
+  if (syncMktBtn) syncMktBtn.onclick = () => runTopbarSync("quotes", syncMktBtn);
+  const syncSfBtn = document.getElementById("btn-sync-simplefin");
+  if (syncSfBtn) syncSfBtn.onclick = () => runTopbarSync("simplefin", syncSfBtn);
 
   document.getElementById("modal-close").onclick = closeModal;
   const modalOverlay = document.getElementById("modal-overlay");
@@ -1557,6 +1747,7 @@ async function initShell() {
   };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeTopbarPopovers();
       closeModal();
       closeMobileMoreSheet();
     }
@@ -1576,6 +1767,7 @@ async function initShell() {
     return;
   }
 
+  refreshSyncStatus();
   const initialHash = location.hash.replace("#", "").toLowerCase();
   switchTab(TABS[initialHash] ? initialHash : "dashboard");
 }

@@ -882,6 +882,7 @@ def get_dashboard(account_id: str | None = None) -> dict[str, Any]:
             )
 
     return {
+        "portfolio_name": (db.get_setting("portfolio_name", "") or "").strip(),
         "accounts": all_accounts,
         "account_cards": acct_cards,
         "balance_sheet": {
