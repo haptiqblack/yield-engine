@@ -6918,13 +6918,17 @@ body.role-readonly .tp-admin-only {
 }
 
 @media (max-width: 640px) {
-  .topbar-popover {
-    min-width: 240px;
-    max-width: calc(100vw - 24px);
+  .topbar-dd {
+    position: static;
   }
-  #sync-popover {
-    right: auto;
-    left: 0;
+  .topbar-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    min-width: 0;
+    max-width: none;
+    width: auto;
   }
 }
 
