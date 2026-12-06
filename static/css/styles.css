@@ -291,8 +291,13 @@ body.wide-layout {
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.brand-mark:not(.is-dark-housing) .brand-logo-svg {
+.brand-mark:not(.is-dark-housing):not(.brand-ye-compact) .brand-logo-svg {
   transform: rotate(180deg);
+}
+
+.brand-ye-compact {
+  display: none;
+  text-decoration: none;
 }
 
 a.brand-text {
@@ -2858,6 +2863,15 @@ table.data-table.no-sticky-col td:first-child {
 }
 
 @media (max-width: 640px) {
+  #brand-logo-toggle,
+  .brand-text {
+    display: none;
+  }
+  .brand-ye-compact {
+    display: grid;
+    width: 32px;
+    height: 32px;
+  }
   .app-container {
     padding: 14px max(12px, env(safe-area-inset-right)) calc(82px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   }
@@ -2981,9 +2995,17 @@ table.data-table.no-sticky-col td:first-child {
   }
 }
 
-@media (max-width: 359px) {
+/* Compact YE Manifold mark in opened/unfolded landscape viewports */
+@media (max-width: 1260px) and (orientation: landscape),
+       (max-height: 650px) and (orientation: landscape) {
+  #brand-logo-toggle,
   .brand-text {
     display: none;
+  }
+  .brand-ye-compact {
+    display: grid;
+    width: 32px;
+    height: 32px;
   }
 }
 

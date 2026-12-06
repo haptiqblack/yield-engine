@@ -1477,6 +1477,10 @@ function applyLogoStyle(style) {
     btn.setAttribute("aria-pressed", isDark ? "false" : "true");
     btn.setAttribute("title", title);
   });
+  const compactBrand = document.getElementById("brand-ye-compact");
+  if (compactBrand) {
+    compactBrand.classList.toggle("is-dark-housing", isDark);
+  }
   const faviconLink = document.querySelector('link[rel="icon"]');
   if (faviconLink) {
     faviconLink.setAttribute("href", buildFaviconDataUri(next));
@@ -1490,13 +1494,12 @@ async function initShell() {
   document.querySelectorAll("#brand-logo-toggle, [data-logo-toggle]").forEach((btn) => {
     btn.onclick = () => applyLogoStyle(state.logoStyle === "dark" ? "solid" : "dark");
   });
-  const brandWordmark = document.querySelector("a.brand-text");
-  if (brandWordmark) {
-    brandWordmark.onclick = (e) => {
+  document.querySelectorAll("a.brand-text, #brand-ye-compact").forEach((link) => {
+    link.onclick = (e) => {
       e.preventDefault();
       switchTab("dashboard");
     };
-  }
+  });
   if (state.wide) document.body.classList.add("wide-layout");
 
   const togglePopover = (wrapId, popId, btnId, onOpen) => {
