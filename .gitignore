@@ -1,0 +1,20 @@
+# Local database, backups, seed snapshots, and personal brokerage exports (NEVER push to GitHub)
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.csv
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Python / OS / Editor artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db

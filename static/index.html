@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Yield Engine" />
+  <meta name="theme-color" content="#090a0b" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>Yield Engine — Portfolio & Income Analytics</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <div id="tab-loading-bar" class="tab-loading-bar" aria-hidden="true"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <div class="brand">
+          <button type="button" id="brand-logo-toggle" class="brand-mark is-dark-housing" title="Logo: Dark Housing (click for Solid)" aria-label="Switch logo finish between Dark Housing and Solid" aria-pressed="false">
+            <svg class="brand-logo-svg" viewBox="0 0 64 64" width="26" height="26" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M14.2 26.8 A18.5 18.5 0 0 1 48.2 22.8 L51.4 20.4 L49.8 30.2 L40.2 28.4 L43.3 26.2 A12.5 12.5 0 0 0 19.9 28.6 Z"/>
+              <path d="M14.2 26.8 A18.5 18.5 0 0 1 48.2 22.8 L51.4 20.4 L49.8 30.2 L40.2 28.4 L43.3 26.2 A12.5 12.5 0 0 0 19.9 28.6 Z" transform="rotate(180 32 32)"/>
+              <polygon points="32,25.5 38.5,32 32,38.5 25.5,32"/>
+            </svg>
+          </button>
+          <a href="#dashboard" class="brand-text" title="Yield Engine — Dashboard">Yield Engine</a>
+        </div>
+        <nav id="main-nav" class="nav-tabs" aria-label="Primary Navigation">
+          <button class="nav-tab active" data-tab="dashboard">Dashboard</button>
+          <button class="nav-tab" data-tab="positions">Positions</button>
+          <button class="nav-tab" data-tab="transactions">Transactions</button>
+          <button class="nav-tab" data-tab="cashflow">Cash Flow</button>
+          <button class="nav-tab" data-tab="dividends">Dividends</button>
+          <button class="nav-tab" data-tab="monthclose">Month Close</button>
+          <button class="nav-tab" data-tab="ledger">Ledger</button>
+          <button class="nav-tab" data-tab="reports">Reports</button>
+          <button class="nav-tab" data-tab="calculator">Calculator</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <span id="sync-age-pill" class="status-pill status-ok" title="Last sync timestamp">
+          <span class="dot"></span>
+          <span id="sync-age-text">Ready</span>
+        </span>
+        <button id="btn-cmd-palette" type="button" class="cmd-trigger" title="Search &amp; jump (⌘K / Ctrl+K)" aria-label="Open command palette">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/>
+          </svg>
+          <span class="cmd-trigger-label">Search</span>
+          <kbd class="cmd-kbd">⌘K</kbd>
+        </button>
+        <button id="btn-sync-history" class="icon-btn" title="View Sync History" aria-label="View sync history">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/>
+          </svg>
+        </button>
+        <button id="btn-sync-all" class="btn btn-secondary btn-sm" title="Sync SimpleFIN + Market Quotes">
+          <svg class="ph-icon icon-sync" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/>
+          </svg>
+          <span>Sync All</span>
+        </button>
+        <button id="btn-privacy" class="icon-btn" title="Toggle Privacy Mode (Mask Dollars)" aria-label="Toggle privacy mode">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z"/>
+          </svg>
+        </button>
+        <button id="btn-wide" class="icon-btn" title="Toggle Full-Width Ultrawide Layout" aria-label="Toggle full-width layout">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M216,48V96a8,8,0,0,1-16,0V67.31l-42.34,42.35a8,8,0,0,1-11.32-11.32L188.69,56H160a8,8,0,0,1,0-16h48A8,8,0,0,1,216,48ZM98.34,146.34,56,188.69V160a8,8,0,0,0-16,0v48a8,8,0,0,0,8,8H96a8,8,0,0,0,0-16H67.31l42.35-42.34a8,8,0,0,0-11.32-11.32ZM208,152a8,8,0,0,0-8,8v28.69l-42.34-42.35a8,8,0,0,0-11.32,11.32L188.69,200H160a8,8,0,0,0,0,16h48a8,8,0,0,0,8-8V160A8,8,0,0,0,208,152ZM67.31,56H96a8,8,0,0,0,0-16H48a8,8,0,0,0-8,8V96a8,8,0,0,0,16,0V67.31l42.34,42.35a8,8,0,0,0,11.32-11.32Z"/>
+          </svg>
+        </button>
+        <button id="btn-auth-lock" class="icon-btn" title="Security &amp; Access Lock" aria-label="Security and access lock">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Z"/>
+          </svg>
+        </button>
+        <button id="btn-connections" type="button" class="icon-btn" title="Connections &amp; Settings" aria-label="Connections and settings">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/>
+          </svg>
+        </button>
+        <div id="avatar-pill" class="avatar-pill" role="button" tabindex="0" title="Yield Engine — Profile &amp; Settings">YE</div>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-main" class="app-container">
+    <div id="view-root" class="view-root">
+      <div class="loading-state">Loading Yield Engine…</div>
+    </div>
+  </main>
+
+  <!-- Mobile Bottom Navigation Bar (iOS / iPadOS Split View / iPhone Duo) -->
+  <nav id="mobile-nav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn active" data-tab="dashboard">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/>
+      </svg>
+      <span>Dashboard</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="positions">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M230.91,172A8,8,0,0,1,228,182.91l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,36,169.09l92,53.65,92-53.65A8,8,0,0,1,230.91,172ZM220,121.09l-92,53.65L36,121.09A8,8,0,0,0,28,134.91l96,56a8,8,0,0,0,8.06,0l96-56A8,8,0,1,0,220,121.09ZM24,80a8,8,0,0,1,4-6.91l96-56a8,8,0,0,1,8.06,0l96,56a8,8,0,0,1,0,13.82l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,24,80Zm23.88,0L128,126.74,208.12,80,128,33.26Z"/>
+      </svg>
+      <span>Positions</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="dividends">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM72,48v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80H48V48ZM208,208H48V96H208V208Z"/>
+      </svg>
+      <span>Dividends</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="cashflow">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/>
+      </svg>
+      <span>Cash Flow</span>
+    </button>
+    <button type="button" id="mobile-more-btn" class="mobile-nav-btn" aria-expanded="false" aria-controls="mobile-more-sheet">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128Zm56-12a12,12,0,1,0,12,12A12,12,0,0,0,196,116ZM60,116a12,12,0,1,0,12,12A12,12,0,0,0,60,116Z"/>
+      </svg>
+      <span>More</span>
+    </button>
+  </nav>
+
+  <div id="mobile-more-backdrop" class="mobile-sheet-backdrop hidden"></div>
+  <div id="mobile-more-sheet" class="mobile-more-sheet hidden" role="dialog" aria-modal="true" aria-label="More views">
+    <div class="mobile-sheet-handle" aria-hidden="true"></div>
+    <div class="mobile-sheet-head">
+      <strong>More Views</strong>
+      <button type="button" id="mobile-more-close" class="icon-btn" aria-label="Close">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/>
+        </svg>
+      </button>
+    </div>
+    <div class="mobile-sheet-grid">
+      <button type="button" class="mobile-sheet-btn" data-tab="transactions">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M213.66,181.66l-32,32a8,8,0,0,1-11.32-11.32L188.69,184H48a8,8,0,0,1,0-16H188.69l-18.35-18.34a8,8,0,0,1,11.32-11.32l32,32A8,8,0,0,1,213.66,181.66Zm-139.32-64a8,8,0,0,0,11.32-11.32L67.31,88H208a8,8,0,0,0,0-16H67.31L85.66,53.66A8,8,0,0,0,74.34,42.34l-32,32a8,8,0,0,0,0,11.32Z"/>
+        </svg>
+        <span>Transactions</span>
+      </button>
+      <button type="button" class="mobile-sheet-btn" data-tab="monthclose">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M232,208a8,8,0,0,1-8,8H32a8,8,0,0,1-8-8V48a8,8,0,0,1,16,0V156.69l50.34-50.35a8,8,0,0,1,11.32,0L128,132.69,180.69,80H160a8,8,0,0,1,0-16h40a8,8,0,0,1,8,8v40a8,8,0,0,1-16,0V91.31l-58.34,58.35a8,8,0,0,1-11.32,0L96,123.31l-56,56V200H224A8,8,0,0,1,232,208Z"/>
+        </svg>
+        <span>Month Close</span>
+      </button>
+      <button type="button" class="mobile-sheet-btn" data-tab="ledger">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M232,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H24a8,8,0,0,0-8,8V200a8,8,0,0,0,8,8H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h72a8,8,0,0,0,8-8V56A8,8,0,0,0,232,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64ZM160,88h40a8,8,0,0,1,0,16H160a8,8,0,0,1,0-16Zm48,40a8,8,0,0,1-8,8H160a8,8,0,0,1,0-16h40A8,8,0,0,1,208,128Zm0,32a8,8,0,0,1-8,8H160a8,8,0,0,1,0-16h40A8,8,0,0,1,208,160Z"/>
+        </svg>
+        <span>Ledger</span>
+      </button>
+      <button type="button" class="mobile-sheet-btn" data-tab="reports">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z"/>
+        </svg>
+        <span>Reports</span>
+      </button>
+      <button type="button" class="mobile-sheet-btn" data-tab="calculator">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M80,120h96a8,8,0,0,0,8-8V64a8,8,0,0,0-8-8H80a8,8,0,0,0-8,8v48A8,8,0,0,0,80,120Zm8-48h80v32H88ZM200,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V40A16,16,0,0,0,200,24Zm0,192H56V40H200ZM100,148a12,12,0,1,1-12-12A12,12,0,0,1,100,148Zm40,0a12,12,0,1,1-12-12A12,12,0,0,1,140,148Zm40,0a12,12,0,1,1-12-12A12,12,0,0,1,180,148Zm-80,40a12,12,0,1,1-12-12A12,12,0,0,1,100,188Zm40,0a12,12,0,1,1-12-12A12,12,0,0,1,140,188Zm40,0a12,12,0,1,1-12-12A12,12,0,0,1,180,188Z"/>
+        </svg>
+        <span>Calculator</span>
+      </button>
+      <button type="button" class="mobile-sheet-btn" data-tab="connections">
+        <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37ZM88.57,35A8,8,0,0,1,103.43,29l8,20A8,8,0,0,1,96.57,55ZM24.57,93A8,8,0,0,1,35,88.57l20,8A8,8,0,0,1,49,111.43l-20-8A8,8,0,0,1,24.57,93ZM231.43,163a8,8,0,0,1-10.4,4.46l-20-8A8,8,0,1,1,207,144.57l20,8A8,8,0,0,1,231.43,163Zm-64,58.06A8,8,0,0,1,152.57,227l-8-20A8,8,0,0,1,159.43,201Z"/>
+        </svg>
+        <span>Connections</span>
+      </button>
+    </div>
+    <button type="button" id="mobile-sync-history-btn" class="btn btn-secondary mobile-sheet-secondary">
+      <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+        <path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/>
+      </svg>
+      <span>Sync History</span>
+    </button>
+  </div>
+
+  <!-- Authentication Lock Gate -->
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <button type="button" class="brand-mark is-dark-housing" data-logo-toggle title="Logo: Dark Housing (click for Solid)" aria-label="Switch logo finish between Dark Housing and Solid" aria-pressed="false">
+          <svg class="brand-logo-svg" viewBox="0 0 64 64" width="36" height="36" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M14.2 26.8 A18.5 18.5 0 0 1 48.2 22.8 L51.4 20.4 L49.8 30.2 L40.2 28.4 L43.3 26.2 A12.5 12.5 0 0 0 19.9 28.6 Z"/>
+            <path d="M14.2 26.8 A18.5 18.5 0 0 1 48.2 22.8 L51.4 20.4 L49.8 30.2 L40.2 28.4 L43.3 26.2 A12.5 12.5 0 0 0 19.9 28.6 Z" transform="rotate(180 32 32)"/>
+            <polygon points="32,25.5 38.5,32 32,38.5 25.5,32"/>
+          </svg>
+        </button>
+        <div>
+          <h2 id="auth-gate-title" style="margin:0; font-size:20px;">Yield Engine</h2>
+          <p class="page-subtitle" style="margin:4px 0 0;">Enter your credentials to unlock your portfolio</p>
+        </div>
+      </div>
+
+      <form id="auth-login-form" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="form-field">
+          <label for="auth-username">Username</label>
+          <input type="text" id="auth-username" autocomplete="username" placeholder="Username" required />
+        </div>
+        <div class="form-field">
+          <label for="auth-password">Password</label>
+          <div class="auth-pw-wrap">
+            <input type="password" id="auth-password" autocomplete="current-password" placeholder="Password" required />
+            <button type="button" id="auth-pw-toggle" class="auth-pw-toggle">Show</button>
+          </div>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--text-muted); cursor:pointer;">
+          <input type="checkbox" id="auth-remember" checked />
+          Keep me signed in for 30 days
+        </label>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button type="submit" id="auth-submit-btn" class="btn btn-primary" style="width:100%; justify-content:center; padding:10px 14px;">Sign In</button>
+      </form>
+
+      <div class="breakdown-note" style="text-align:center; padding-top:8px; border-top:1px solid var(--border);">
+        Forgot password? Run <code>python app.py --reset-auth</code> on the host machine.
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Overlay -->
+  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-card" class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title">Modal</h3>
+        <button id="modal-close" class="icon-btn" aria-label="Close">
+          <svg class="ph-icon" viewBox="0 0 256 256" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/>
+          </svg>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Command Palette Overlay -->
+  <div id="cmd-palette-overlay" class="modal-overlay cmd-overlay hidden" role="dialog" aria-modal="true" aria-label="Command palette"></div>
+
+  <!-- Interactive Chart Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

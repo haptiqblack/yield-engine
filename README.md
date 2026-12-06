@@ -1,0 +1,140 @@
+<p align="left">
+  <img src="static/icons/icon-192.png" alt="Yield Engine" width="64" height="64" />
+</p>
+
+# Yield Engine
+
+**Yield Engine** is a self-hosted, local-first, zero-dependency Python (3.12+/3.13) + SQLite portfolio analytics dashboard built for margin-backed income investing, cash-flow velocity, distribution tracking, and full ledger reconciliation.
+
+## Key Highlights
+
+- **Zero External Python Dependencies:** Runs entirely on the Python standard library and SQLite—no Node build step or third-party pip packages required.
+- **Modern Dark-Mode UI:** Clean bento-style metric cards, interactive charts, Privacy Mode dollar masking, and an ultrawide layout toggle.
+- **Margin-Aware Analytics:** Live tracking for Equity %, Capital Structure (Equity vs. Margin with maintenance threshold marker), Monthly Carry & Coverage, and an interactive Drawdown Stress-Test Simulator.
+- **Production-Ready Self-Hosting:** Automated daily WAL-safe SQLite backups, optional PBKDF2-SHA256 authentication lock, reverse-proxy/HTTPS hardening, and Docker Compose support.
+
+---
+
+## Views & Capabilities
+
+1. **Dashboard** — Portfolio Balance Sheet (Gross Portfolio Value, Net Portfolio Value, Margin Used, Equity %, and Capital Structure bar), Portfolio Performance (Day Change, Total Gain, Total Return), Margin Carry & Drawdown Stress-Test Simulator, Strategy Sleeve Breakdown (Capital % vs. Income %), Account Cards, Top Positions, and Recent Transactions.
+2. **Positions** — Sortable holdings table with Sleeve and Return Status filters, Dividends Received and Recovered % ("House Money") progress bars, `Net Winner` / `Net Drag` indicators, DRIP toggles, and inline editing for Cost Basis, Strategy Sleeve, and Tax Character.
+3. **Transactions** — Multi-filter, paginated activity log with a transaction details modal, custom tags, manual `+ Add Transaction` entry, CSV import with dry-run preview, and CSV export.
+4. **Cash Flow** — Portfolio Income, Expenses & Withdrawals, Margin Cost & implied APR, Contributions, Capital Deployed, Net Operating Cash Flow, Margin Velocity ("Why Did Margin Change?") decomposition, and an interactive diverging daily bar chart.
+5. **Dividends** — Historical and projected income KPIs, tax-aware income & Form 4952 margin interest / manufactured dividend (`MDIV`) tracking, Next 12M Projected and Trailing 12M charts, expandable per-symbol breakdown with inline tax tag overrides, and an interactive Dividend Calendar.
+6. **Month Close** — Monthly balance sheet, Equity Change Bridge waterfall, 24-month backfilled net equity trend, statement checkpoint editor, and margin carry summary.
+7. **Ledger** — Collapsible month-by-month grouped transaction ledger that reconciles 1-to-1 with Cash Flow and Month Close.
+8. **Connections** — Read-only SimpleFIN Bridge integration, account filtering and provider notice isolation, configurable post-market-close US Eastern sync schedule (default `16:30 ET`, Mon–Fri), CSV history import, historical snapshot backfill, automated database backups, and sync logs.
+
+---
+
+## Quick Start
+
+### Local (Python 3.12+ / 3.13)
+
+**macOS / Linux / Windows (CLI):**
+
+```bash
+python app.py
+```
+
+**Windows Launchers:**
+
+Double-click `start_yield_engine.bat` (or `start_dashboard.bat`), or run in PowerShell:
+
+```powershell
+.\start_dashboard.ps1
+```
+
+Then open **http://127.0.0.1:8420** in your browser.
+
+### Docker / Docker Compose
+
+Ideal for Docker hosts, home servers, and Unraid. You can pull the pre-built image from GitHub Container Registry (`ghcr.io/haptiqblack/yield-engine:latest`) or build locally from source:
+
+```bash
+docker compose up -d --build
+```
+
+Or run the pre-built image directly:
+
+```bash
+docker run -d --name yield-engine -p 8420:8420 -v ./data:/app/data ghcr.io/haptiqblack/yield-engine:latest
+```
+
+Mount `./data` to `/app/data` to persist `portfolio.db`, backups, and connection settings across container rebuilds.
+
+---
+
+## Data Sources & Importing
+
+### SimpleFIN Bridge (Read-Only Sync)
+
+[SimpleFIN Bridge](https://beta-bridge.simplefin.org) is an optional third-party read-only aggregator (~$1.50/mo). You can also use Yield Engine completely free with CSV imports or manual transaction entry.
+
+1. Open the **Connections** tab in Yield Engine.
+2. Generate an App **Setup Token** in SimpleFIN Bridge (`beta-bridge.simplefin.org`).
+3. Paste the token into **SimpleFIN Bridge (Read-Only)** and click **Connect & Sync Now**.
+4. SimpleFIN syncs read-only balances, positions, broker cost basis, and recent transactions (~44 days on initial sync), while the built-in scheduler automatically refreshes on your configured ET schedule.
+
+### Brokerage Activity & Positions CSV Import
+
+1. Export an **Account Activity CSV** from your brokerage (Robinhood Activity exports are auto-detected, and other brokerages can use generic **Positions / Cost Basis CSV** or **Generic Transactions CSV** formats).
+2. Click **Import CSV** anywhere in Yield Engine and run **Preview (Dry Run)** first to verify parsed rows, coalesced `CDIV+MDIV` dividends (for Robinhood), merged split-lot executions, and duplicate skipping against synced transactions.
+3. Click **Import CSV** to backfill dividend, realized gain, and `MDIV` history while keeping broker-reported cost basis intact.
+
+---
+
+## Configuration
+
+Yield Engine can be configured via environment variables (for example in `docker-compose.yml` or your shell):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Bind address for the HTTP/HTTPS server. |
+| `PORT` | `8420` | Listening port. |
+| `DATA_DIR` | `./data` (`/app/data` in Docker) | Directory for `portfolio.db` and automated snapshots. |
+| `TRUST_PROXY` | `auto` | Proxy header handling (`auto` trusts loopback/private IPs, `true`, or `false`). |
+| `FORCE_SECURE_COOKIE` | `false` | Set `true` if an HTTPS proxy does not forward `X-Forwarded-Proto: https`. |
+| `TLS_CERT_FILE` | _(empty)_ | Path to PEM certificate chain for direct TLS termination. |
+| `TLS_KEY_FILE` | _(empty)_ | Path to PEM private key for direct TLS termination. |
+| `AUTH_USERNAME` | _(empty)_ | Optional first-boot username to pre-seed the Access Lock. |
+| `AUTH_PASSWORD` | _(empty)_ | Optional first-boot password to pre-seed the Access Lock. |
+
+---
+
+## Security & Remote Access
+
+### Access Lock
+
+- **Enable in the UI:** Go to **Connections → Security & Access Lock** (or click the padlock icon in the top bar) to configure a local username and password (`PBKDF2-SHA256`, `600,000` iterations, `HttpOnly` session cookies, and IP rate-limiting).
+- **Pre-seed via Environment:** Set `AUTH_USERNAME` and `AUTH_PASSWORD` on first boot (for example in `docker-compose.yml`).
+- **Password Recovery:** Stop the server and run `python app.py --reset-auth` on the host machine to clear the access lock without affecting portfolio data.
+
+### HTTPS & Reverse Proxies
+
+When exposing Yield Engine beyond localhost, always serve it over HTTPS so session cookies and tokens stay encrypted in transit:
+
+- **Tailscale Serve:** Run `tailscale serve --bg 8420` for a private `https://<machine>.<tailnet>.ts.net` endpoint with automatic TLS certificates and no open router ports.
+- **Reverse Proxy (Nginx Proxy Manager / Caddy / Cloudflare Tunnel):** Forward traffic to `http://<host-ip>:8420`. With `TRUST_PROXY=auto`, Yield Engine automatically honors `X-Forwarded-Proto: https`, client IPs, `Strict-Transport-Security`, and `Secure` cookies.
+- **Direct TLS:** Set `TLS_CERT_FILE` and `TLS_KEY_FILE` to terminate TLS directly in Python.
+
+---
+
+## Automated Database Backups & Data Privacy
+
+- **Daily Pre-Sync Snapshots:** Yield Engine creates an online, WAL-safe SQLite snapshot (`sqlite3.Connection.backup()`) in `data/backups/` once per US Eastern day on startup and prior to SimpleFIN syncs.
+- **In-App Management:** Use **Connections → Automated Database Backups** to run **Backup Now**, configure snapshot retention (`Keep last N snapshots`, default `14`), **Download** a snapshot, or **Restore** an earlier snapshot (a `pre_restore` safety backup is automatically saved first).
+- **Git Hygiene:** `.gitignore` strictly excludes `data/`, `*.db`, `*.db-*`, `*.sqlite*`, `*.csv`, `.env*`, and certificate/key files (`*.pem`, `*.key`, `*.crt`), and `backup_to_github.bat` performs a pre-commit audit so personal financial data stays local.
+
+---
+
+## License
+
+Yield Engine is open-source software licensed under the [MIT License](LICENSE).
+
+---
+
+## Disclaimer
+
+Yield Engine is provided for informational, bookkeeping, and personal portfolio-tracking purposes only and does not constitute financial, investment, or tax advice.

@@ -1,0 +1,23 @@
+services:
+  yield-engine:
+    build: .
+    image: yield-engine:latest
+    container_name: yield-engine
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8420
+      - DATA_DIR=/app/data
+      - TRUST_PROXY=auto
+      # Set true if behind HTTPS proxy that does not forward X-Forwarded-Proto: https:
+      # - FORCE_SECURE_COOKIE=true
+      # Optional direct TLS termination inside container:
+      # - TLS_CERT_FILE=/app/certs/fullchain.pem
+      # - TLS_KEY_FILE=/app/certs/privkey.pem
+      # Optional first-boot credentials (or configure in UI under Connections -> Security & Access Lock):
+      # - AUTH_USERNAME=admin
+      # - AUTH_PASSWORD=change-me-please
+    volumes:
+      - ./data:/app/data
