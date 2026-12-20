@@ -8,6 +8,7 @@ import {
   fmtPct,
   showToast,
   state,
+  switchTab,
   taxTagBadgeClass,
   todayEasternIso,
   withPreservedFocus,
@@ -230,9 +231,18 @@ function renderMonthlyProgressCard(data, monthModel, { isCalendarView = false } 
   `;
 }
 
-export async function renderDividends(root, { reuseData = false } = {}) {
+export async function renderDividends(root, { reuseData = false, mode = null } = {}) {
+  const activeMode = mode === "calendar" || mode === "tax" || mode === "overview"
+    ? mode
+    : state.tab === "calendar"
+    ? "calendar"
+    : state.tab === "tax"
+    ? "tax"
+    : "overview";
+  divState.subTab = activeMode;
+  const tabKey = activeMode === "calendar" ? "calendar" : activeMode === "tax" ? "tax" : "dividends";
   const fetchKey = state.accountId;
-  const { isCurrent } = beginViewRender("dividends");
+  const { isCurrent } = beginViewRender(tabKey);
   let data;
   if (reuseData && lastFetch.key === fetchKey && lastFetch.data) {
     data = lastFetch.data;
@@ -251,29 +261,37 @@ export async function renderDividends(root, { reuseData = false } = {}) {
   const acctOpts = `<option value="all">All Accounts (${data.accounts.length})</option>` +
     data.accounts.map((a) => `<option value="${escapeHtml(a.id)}" ${state.accountId === a.id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
 
+  const headerTitle = activeMode === "calendar"
+    ? "Dividend Calendar"
+    : activeMode === "tax"
+    ? "Tax & Form 4952"
+    : "Dividend Income";
+  const headerSub = activeMode === "calendar"
+    ? "Scheduled & confirmed payouts by day"
+    : activeMode === "tax"
+    ? "After-tax carry, federal bracket presets, MDIV & tax character tags"
+    : "";
+
   const headerHtml = `
     <div class="page-header">
       <div>
         <div class="page-title-row">
-          <h1 class="page-title">Dividend Income</h1>
+          <h1 class="page-title">${headerTitle}</h1>
           ${data.as_of ? `<span class="page-date-pill" title="Data as of ${escapeHtml(fmtDateShort(data.as_of))}">
             ${IconCalendarBlank({ size: 16 })}
             ${escapeHtml(fmtDateShort(data.as_of))}
           </span>` : ""}
         </div>
+        ${headerSub ? `<p class="page-subtitle">${escapeHtml(headerSub)}</p>` : ""}
       </div>
       <div class="page-actions">
         <select id="div-acct">${acctOpts}</select>
-        <div class="segmented">
-          <button id="div-tab-overview" class="${divState.subTab === "overview" ? "active" : ""}">Overview</button>
-          <button id="div-tab-calendar" class="${divState.subTab === "calendar" ? "active" : ""}">Calendar</button>
-        </div>
         <a class="btn btn-sm" href="/api/export/dividends?account_id=${encodeURIComponent(state.accountId)}">Export CSV</a>
       </div>
     </div>
   `;
 
-  if (divState.subTab === "calendar") {
+  if (activeMode === "calendar") {
     const monthModel = buildMonthSummaryModel(data, divState.calMonth);
     const monthCardHtml = renderMonthlyProgressCard(data, monthModel, { isCalendarView: true });
     const [cy, cm] = divState.calMonth.split("-").map(Number);
@@ -329,8 +347,12 @@ export async function renderDividends(root, { reuseData = false } = {}) {
     }
 
     const undated = (data.undated_scheduled || []).map((u) => `
-      <span class="badge badge-purple">${escapeHtml(u.symbol)}, ${escapeHtml(u.cadence)}, ${fmtMoney(u.amount)} scheduled</span>
-    `).join(" ");
+      <span class="cal-pending-chip" title="${escapeHtml(u.reason || "Pay date not yet announced")}">
+        <strong>${escapeHtml(u.symbol)}</strong>
+        <span class="muted">${escapeHtml(u.cadence)}</span>
+        <span class="cal-pending-amt">${fmtMoney(u.amount)}</span>
+      </span>
+    `).join("");
 
     root.innerHTML = `
       ${headerHtml}
@@ -357,7 +379,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
         </div>
       </div>
 
-      ${data.latest_activity_date ? `<div class="muted" style="font-size:12px;">Latest loaded brokerage activity is <strong>${escapeHtml(fmtDateShort(data.latest_activity_date))}</strong>. Later dividend receipts may still be pending.</div>` : ""}
+      ${data.latest_activity_date ? `<div class="cal-activity-banner">${IconInfo({ size: 15 })}<span>Latest loaded brokerage activity is <strong>${escapeHtml(fmtDateShort(data.latest_activity_date))}</strong>. Later dividend receipts may still be pending.</span></div>` : ""}
 
       <div class="card">
         <div class="cal-grid">${cellsHtml}</div>
@@ -365,10 +387,10 @@ export async function renderDividends(root, { reuseData = false } = {}) {
 
       ${
         undated
-          ? `<div class="card" style="padding:14px;">
-              <div class="section-label">Scheduled this month — date pending</div>
-              <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px;">${undated}</div>
-              <div class="breakdown-note">Scheduled amounts are planning-only and excluded from received income. Unsupported or irregular timing remains undated until announced.</div>
+          ? `<div class="card" style="padding:14px 16px;">
+              <div class="section-label" style="margin-bottom:8px;">Scheduled this month — date pending</div>
+              <div class="cal-pending-row">${undated}</div>
+              <div class="breakdown-note">Scheduled amounts are planning-only and excluded from received income. Estimated payers without a declared pay date for this month remain listed here until announced.</div>
             </div>`
           : ""
       }
@@ -377,21 +399,21 @@ export async function renderDividends(root, { reuseData = false } = {}) {
     const shiftCal = (delta) => {
       const d = new Date(cy, cm - 1 + delta, 1);
       divState.calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: "calendar" }));
     };
     root.querySelector("#cal-prev").onclick = () => shiftCal(-1);
     root.querySelector("#cal-next").onclick = () => shiftCal(1);
     root.querySelector("#cal-today").onclick = () => {
       divState.calMonth = curMonthKey;
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: "calendar" }));
     };
     root.querySelectorAll("button[data-cf]").forEach((btn) => {
       btn.onclick = () => {
         divState.calFilter = btn.dataset.cf;
-        withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+        withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: "calendar" }));
       };
     });
-    bindSharedDivHandlers(root, monthModel);
+    bindSharedDivHandlers(root, monthModel, "calendar");
     return;
   }
 
@@ -516,7 +538,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
     </tr>
   `).join("");
 
-  const kpiBox = (key, label, value, sub) => {
+  const kpiBox = (key, label, value, sub, extraHtml = "") => {
     const open = divState.openTips.has(key);
     return `
       <div class="kpi-card">
@@ -526,6 +548,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
         </div>
         <span class="kpi-value">${value}</span>
         ${sub ? `<span class="kpi-sub">${escapeHtml(sub)}</span>` : ""}
+        ${extraHtml}
         ${open ? `<div class="breakdown-box"><div class="breakdown-note">${escapeHtml(DIV_TOOLTIPS[key])}</div></div>` : ""}
       </div>
     `;
@@ -541,61 +564,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
   const overviewMonthModel = buildMonthSummaryModel(data, curMonthKey);
   const overviewMonthCardHtml = renderMonthlyProgressCard(data, overviewMonthModel, { isCalendarView: false });
 
-  root.innerHTML = `
-    ${headerHtml}
-    ${overviewMonthCardHtml}
-
-    <div class="section-label" style="margin-bottom:-6px;">Historical</div>
-    <div class="kpi-grid-4">
-      ${kpiBox("ttm", "Trailing 12M Income", fmtMoney(h.ttm_income), `${h.months_active}/12 months active`)}
-      ${kpiBox("monthly_avg", "Monthly Average", fmtMoney(h.monthly_avg), "T12M ÷ 12 (incl. $0 months)")}
-      ${kpiBox("symbols", "Dividend Symbols", `${h.dividend_symbols ?? 0}`, `${h.total_payments ?? 0} total payments`)}
-      ${kpiBox("all_time", "All-Time Income", fmtMoney(h.all_time_income), "Synced history")}
-    </div>
-
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:-6px;">
-      <div class="section-label" style="margin:0;">Projections</div>
-      <div style="display:flex; align-items:center; gap:8px;">
-        <span class="muted" style="font-size:12px;">Basis:</span>
-        <div class="segmented" id="proj-mode-seg">
-          <button type="button" data-pm="latest" class="${projMode === "latest" ? "active" : ""}">Latest Run-Rate</button>
-          <button type="button" data-pm="recent3" class="${projMode === "recent3" ? "active" : ""}">3-Payout Avg</button>
-          <button type="button" data-pm="ttm_capped" class="${projMode === "ttm_capped" ? "active" : ""}">T12M Capped</button>
-        </div>
-      </div>
-    </div>
-    <div class="kpi-grid-4">
-      ${kpiBox("est_annual", "Est. Annual Income", fmtMoney(p.est_annual_income), projModeLabels[projMode] || projModeLabels.latest)}
-      ${kpiBox("est_monthly", "Est. Monthly Income", fmtMoney(p.est_monthly_income), "Est. Annual ÷ 12")}
-      ${kpiBox("yoc", "Yield on Cost", p.yield_on_cost !== null ? fmtPct(p.yield_on_cost) : "N/A", p.yield_on_cost !== null ? `${p.yoc_basis_count}/${p.total_holdings_count} holdings w/ basis` : "Import cost basis to unlock")}
-      ${kpiBox("fwd_yield", "Forward Yield", fmtPct(p.forward_yield), "Portfolio weighted")}
-    </div>
-    <div class="breakdown-note">Projected dividend income is an estimate based on historical payments and declared dividends. Past distributions are not a guarantee of future distributions. Actual income may differ materially.</div>
-
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">Projected Payouts</h3>
-          <p class="page-subtitle">Next 12 months based on declared dividends and trailing history. Actual payments may vary.</p>
-        </div>
-        <div style="display:flex; gap:10px; font-size:11px;">
-          <span class="badge badge-purple" style="background:rgba(107,33,168,0.4);">Received so far this month</span>
-          <span class="badge badge-purple">Projected, not yet paid</span>
-        </div>
-      </div>
-      <div id="div-proj-chart" class="chart-box" data-height="230"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">Monthly Dividends</h3>
-          <p class="page-subtitle">Trailing 12 months total: <strong>${fmtMoney(h.ttm_income)}</strong></p>
-        </div>
-      </div>
-      <div id="div-trail-chart" class="chart-box" data-height="220"></div>
-    </div>
-
+  const taxCardHtml = `
     <div class="card">
       <div class="card-header" style="margin-bottom:12px;">
         <div>
@@ -712,6 +681,112 @@ export async function renderDividends(root, { reuseData = false } = {}) {
         </div>
       </div>
     </div>
+  `;
+
+  if (activeMode === "tax") {
+    const taxAssignRows = sortedSyms
+      .map((r) => `
+        <tr>
+          <td><strong>${escapeHtml(r.symbol)}</strong> <span class="muted" style="font-size:12px;">${escapeHtml(r.cadence)}</span></td>
+          <td>
+            <select class="tag-select-inline" data-tax-sym="${escapeHtml(r.symbol)}" title="Dividend tax character (saved automatically)">
+              ${taxTags.map((t) => `<option value="${escapeHtml(t)}" ${r.tax_tag === t ? "selected" : ""}>${escapeHtml(t)}</option>`).join("")}
+            </select>
+          </td>
+          <td class="num">${fmtMoney(r.ttm)}</td>
+          <td class="num pos"><strong>${fmtMoney(r.proj_annual)}</strong></td>
+          <td class="num ${r.mdiv_all_time > 0 ? "warn-text" : "muted"}">${r.mdiv_all_time > 0 ? fmtMoney(r.mdiv_all_time) : "—"}</td>
+        </tr>
+      `)
+      .join("");
+
+    root.innerHTML = `
+      ${headerHtml}
+      ${taxCardHtml}
+      <div class="card" style="padding:0; overflow:hidden;">
+        <div class="card-header" style="padding:14px 16px; margin:0; border-bottom:1px solid var(--border);">
+          <div>
+            <h3 class="card-title">Holdings Tax Character Assignment</h3>
+            <p class="page-subtitle">Override each symbol's tax character inline — changes immediately update after-tax carry &amp; Form 4952 headroom</p>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr><th>Symbol</th><th>Tax Tag</th><th class="num">T12M</th><th class="num">Proj. Annual</th><th class="num">MDIV All-Time</th></tr>
+            </thead>
+            <tbody>${taxAssignRows || `<tr><td colspan="5" class="empty-state">No dividend symbols found.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    bindSharedDivHandlers(root, overviewMonthModel, "tax");
+    bindTaxHandlers(root, isCurrent, "tax", { ytdCdivAmt, cdivPct, ytdMdivAmt, mdivPct, ytdOrdIncAmt, ytdMintAmt, f4952Headroom });
+    return;
+  }
+
+  root.innerHTML = `
+    ${headerHtml}
+    ${overviewMonthCardHtml}
+
+    <div class="section-label" style="margin-bottom:-6px;">Historical</div>
+    <div class="kpi-grid-4">
+      ${kpiBox("ttm", "Trailing 12M Income", fmtMoney(h.ttm_income), `${h.months_active}/12 months active`)}
+      ${kpiBox("monthly_avg", "Monthly Average", fmtMoney(h.monthly_avg), "T12M ÷ 12 (incl. $0 months)")}
+      ${kpiBox("symbols", "Dividend Symbols", `${h.dividend_symbols ?? 0}`, `${h.total_payments ?? 0} total payments`)}
+      ${kpiBox("all_time", "All-Time Income", fmtMoney(h.all_time_income), "Synced history")}
+    </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:-6px;">
+      <div class="section-label" style="margin:0;">Projections</div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="muted" style="font-size:12px;">Basis:</span>
+        <div class="segmented" id="proj-mode-seg">
+          <button type="button" data-pm="latest" class="${projMode === "latest" ? "active" : ""}">Latest Run-Rate</button>
+          <button type="button" data-pm="recent3" class="${projMode === "recent3" ? "active" : ""}">3-Payout Avg</button>
+          <button type="button" data-pm="ttm_capped" class="${projMode === "ttm_capped" ? "active" : ""}">T12M Capped</button>
+        </div>
+      </div>
+    </div>
+    <div class="kpi-grid-4">
+      ${kpiBox(
+        "est_annual",
+        "Est. Annual Income",
+        fmtMoney(p.est_annual_income),
+        projModeLabels[projMode] || projModeLabels.latest,
+        p.est_annual_drip_runrate > 0 && p.drip_uplift_annual > 0
+          ? `<span class="kpi-sub kpi-sub-drip">With DRIP (12m): <strong class="pos">${fmtMoney(p.est_annual_drip_runrate)}</strong> (${fmtMoney(p.drip_uplift_annual, { signed: true })}/yr)</span>`
+          : ""
+      )}
+      ${kpiBox("est_monthly", "Est. Monthly Income", fmtMoney(p.est_monthly_income), "Est. Annual ÷ 12")}
+      ${kpiBox("yoc", "Yield on Cost", p.yield_on_cost !== null ? fmtPct(p.yield_on_cost) : "N/A", p.yield_on_cost !== null ? `${p.yoc_basis_count}/${p.total_holdings_count} holdings w/ basis` : "Import cost basis to unlock")}
+      ${kpiBox("fwd_yield", "Forward Yield", fmtPct(p.forward_yield), "Portfolio weighted")}
+    </div>
+    <div class="breakdown-note">Projected dividend income is an estimate based on historical payments and declared dividends. Past distributions are not a guarantee of future distributions. Actual income may differ materially.</div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Projected Payouts</h3>
+          <p class="page-subtitle">Next 12 months based on declared dividends and trailing history. Actual payments may vary.</p>
+        </div>
+        <div style="display:flex; gap:10px; font-size:11px;">
+          <span class="badge badge-purple" style="background:rgba(107,33,168,0.4);">Received so far this month</span>
+          <span class="badge badge-purple">Projected, not yet paid</span>
+        </div>
+      </div>
+      <div id="div-proj-chart" class="chart-box" data-height="230"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Monthly Dividends</h3>
+          <p class="page-subtitle">Trailing 12 months total: <strong>${fmtMoney(h.ttm_income)}</strong></p>
+        </div>
+      </div>
+      <div id="div-trail-chart" class="chart-box" data-height="220"></div>
+    </div>
 
     <div class="card" style="padding:0; overflow:hidden;">
       <div class="card-header" style="padding:14px 16px; margin:0; border-bottom:1px solid var(--border);">
@@ -721,7 +796,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
         </div>
       </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table div-sym-table">
           <thead>
             <tr>
               ${thSort("symbol", "Symbol", false)}
@@ -753,7 +828,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
         <h3 class="card-title">Dividends by Account</h3>
       </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table div-sym-table">
           <thead>
             <tr><th>Account</th><th class="num">Trailing 12M</th><th class="num">All-Time</th></tr>
           </thead>
@@ -765,14 +840,15 @@ export async function renderDividends(root, { reuseData = false } = {}) {
 
   renderMonthlyBarChart(root.querySelector("#div-proj-chart"), data.projected_12m, "projected", fmtMoney);
   renderMonthlyBarChart(root.querySelector("#div-trail-chart"), data.trailing_12m, "trailing", fmtMoney);
-  bindSharedDivHandlers(root, overviewMonthModel);
+  bindSharedDivHandlers(root, overviewMonthModel, "overview");
+  bindTaxHandlers(root, isCurrent, "overview", { ytdCdivAmt, cdivPct, ytdMdivAmt, mdivPct, ytdOrdIncAmt, ytdMintAmt, f4952Headroom });
 
   root.querySelectorAll("th.sortable").forEach((th) => {
     th.onclick = () => {
       const col = th.dataset.sort;
       if (divState.sortCol === col) divState.sortDir = divState.sortDir === "asc" ? "desc" : "asc";
       else { divState.sortCol = col; divState.sortDir = col === "symbol" ? "asc" : "desc"; }
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: "overview" }));
     };
   });
 
@@ -782,10 +858,28 @@ export async function renderDividends(root, { reuseData = false } = {}) {
       const sym = tr.dataset.exp;
       if (divState.expanded.has(sym)) divState.expanded.delete(sym);
       else divState.expanded.add(sym);
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: "overview" }));
     };
   });
 
+  root.querySelectorAll("#proj-mode-seg button").forEach((btn) => {
+    btn.onclick = async () => {
+      const pm = btn.dataset.pm;
+      try {
+        await apiFetch("/api/settings", {
+          method: "PUT",
+          body: { dividend_projection_mode: pm },
+        });
+        showToast(`Projection basis switched to ${btn.textContent}`, "success");
+        if (isCurrent()) await withPreservedFocus(root, () => renderDividends(root, { mode: "overview" }));
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  });
+}
+
+function bindTaxHandlers(root, isCurrent, activeMode, { ytdCdivAmt, cdivPct, ytdMdivAmt, mdivPct, ytdOrdIncAmt, ytdMintAmt, f4952Headroom }) {
   root.querySelectorAll("select[data-tax-sym]").forEach((sel) => {
     sel.onchange = async (e) => {
       e.stopPropagation();
@@ -796,7 +890,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
           body: { account_id: state.accountId, tax_tag: sel.value },
         });
         showToast(`Set ${sym} tax tag to ${sel.value}`, "success");
-        if (isCurrent()) await renderDividends(root);
+        if (isCurrent()) await withPreservedFocus(root, () => renderDividends(root, { mode: activeMode }));
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -820,7 +914,7 @@ export async function renderDividends(root, { reuseData = false } = {}) {
     try {
       await apiFetch("/api/settings", { method: "PUT", body });
       showToast(toastMsg, "success");
-      if (isCurrent()) await renderDividends(root);
+      if (isCurrent()) await withPreservedFocus(root, () => renderDividends(root, { mode: activeMode }));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -885,22 +979,6 @@ export async function renderDividends(root, { reuseData = false } = {}) {
     };
   });
 
-  root.querySelectorAll("#proj-mode-seg button").forEach((btn) => {
-    btn.onclick = async () => {
-      const mode = btn.dataset.pm;
-      try {
-        await apiFetch("/api/settings", {
-          method: "PUT",
-          body: { dividend_projection_mode: mode },
-        });
-        showToast(`Projection basis switched to ${btn.textContent}`, "success");
-        if (isCurrent()) await renderDividends(root);
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
-  });
-
   const ratioTips = {
     cdiv: `<strong>Cash & Regular Dividends (CDIV)</strong><br><span class="pos">${fmtMoney(ytdCdivAmt)}</span> (${cdivPct.toFixed(1)}% of YTD distributions)<div class="dim" style="margin-top:4px;">Standard distributions qualifying for ROC / 1256 / Qualified classification on Form 1099-DIV.</div>`,
     mdiv: `<strong>Manufactured Dividends (MDIV / PIL)</strong><br><span class="warn-text">${fmtMoney(ytdMdivAmt)}</span> (${mdivPct.toFixed(1)}% of YTD distributions)<div class="dim" style="margin-top:4px;">Payments-in-lieu when shares are lent on margin; typically taxed as ordinary income and count toward Form 4952 investment income.</div>`,
@@ -921,26 +999,14 @@ export async function renderDividends(root, { reuseData = false } = {}) {
   });
 }
 
-function bindSharedDivHandlers(root, monthModel) {
+function bindSharedDivHandlers(root, monthModel, activeMode = "overview") {
   root.querySelector("#div-acct").onchange = async (e) => {
     state.accountId = e.target.value;
     try {
-      await renderDividends(root);
+      await withPreservedFocus(root, () => renderDividends(root, { mode: activeMode }));
     } catch (err) {
       showToast(err.message, "error");
     }
-  };
-  root.querySelector("#div-tab-overview").onclick = async () => {
-    divState.subTab = "overview";
-    hideTooltip();
-    await renderDividends(root, { reuseData: true });
-    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  };
-  root.querySelector("#div-tab-calendar").onclick = async () => {
-    divState.subTab = "calendar";
-    hideTooltip();
-    await renderDividends(root, { reuseData: true });
-    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   };
 
   root.querySelectorAll("button[data-tip]").forEach((btn) => {
@@ -948,27 +1014,23 @@ function bindSharedDivHandlers(root, monthModel) {
       const k = btn.dataset.tip;
       if (divState.openTips.has(k)) divState.openTips.delete(k);
       else divState.openTips.add(k);
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: activeMode }));
     };
   });
 
   const calBtn = root.querySelector("#dm-goto-cal");
   if (calBtn) {
-    calBtn.onclick = async () => {
+    calBtn.onclick = () => {
       if (monthModel?.curMonthKey) divState.calMonth = monthModel.curMonthKey;
-      divState.subTab = "calendar";
       hideTooltip();
-      await renderDividends(root, { reuseData: true });
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      switchTab("calendar");
     };
   }
   const ovBtn = root.querySelector("#dm-goto-ov");
   if (ovBtn) {
-    ovBtn.onclick = async () => {
-      divState.subTab = "overview";
+    ovBtn.onclick = () => {
       hideTooltip();
-      await renderDividends(root, { reuseData: true });
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      switchTab("dividends");
     };
   }
   const curBtn = root.querySelector("#dm-goto-cur");
@@ -976,7 +1038,7 @@ function bindSharedDivHandlers(root, monthModel) {
     curBtn.onclick = () => {
       if (monthModel?.curMonthKey) divState.calMonth = monthModel.curMonthKey;
       hideTooltip();
-      withPreservedFocus(root, () => renderDividends(root, { reuseData: true }));
+      withPreservedFocus(root, () => renderDividends(root, { reuseData: true, mode: activeMode }));
     };
   }
 

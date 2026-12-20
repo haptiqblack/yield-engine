@@ -296,7 +296,7 @@ export async function renderLedger(root, { reuseData = false } = {}) {
 
   const reloadLedger = async () => {
     try {
-      await renderLedger(root);
+      await withPreservedFocus(root, () => renderLedger(root));
     } catch (err) {
       showToast(err.message, "error");
     }

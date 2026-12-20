@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import email.utils
 import json
+import re
 import statistics
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -86,6 +90,9 @@ def fetch_yahoo_monthly_closes(symbol: str, range_str: str = "5y") -> dict[str, 
                 closes[mk] = round(val, 4)
         except Exception:
             continue
+    if not closes:
+        t_map = fetch_tiingo_monthly_closes(symbol, years=5)
+        closes = {mk: v["close"] for mk, v in t_map.items() if v.get("close", 0) > 0}
     return closes
 
 
@@ -475,6 +482,33 @@ def refresh_all_market_data(
             except Exception:
                 failed.append(sym)
 
+    tiingo_rescued = 0
+    finnhub_rescued = 0
+    if failed:
+        t_batch = fetch_tiingo_iex_batch_quotes(failed)
+        if t_batch:
+            still_failed: list[str] = []
+            for sym in failed:
+                if sym in t_batch:
+                    results[sym] = t_batch[sym]
+                    tiingo_rescued += 1
+                else:
+                    still_failed.append(sym)
+            failed = still_failed
+
+    if failed:
+        fh_targets = failed[:10]
+        remaining_after = failed[10:]
+        still_failed_fh: list[str] = []
+        for sym in fh_targets:
+            fq = fetch_finnhub_quote(sym)
+            if fq:
+                results[sym] = fq
+                finnhub_rescued += 1
+            else:
+                still_failed_fh.append(sym)
+        failed = still_failed_fh + remaining_after
+
     now_iso = config.utc_iso()
     today_et = config.now_eastern().date().isoformat()
 
@@ -637,6 +671,13 @@ def refresh_all_market_data(
     status = "success" if not failed else ("warning" if results else "error")
     mode_lbl = "extended/intraday quotes" if fast else "quotes & dividends"
     msg = f"Refreshed {mode_lbl} for {len(results)}/{len(target_symbols)} symbols"
+    if tiingo_rescued or finnhub_rescued:
+        parts_r: list[str] = []
+        if tiingo_rescued:
+            parts_r.append(f"{tiingo_rescued} Tiingo IEX")
+        if finnhub_rescued:
+            parts_r.append(f"{finnhub_rescued} Finnhub")
+        msg += f" (rescued: {', '.join(parts_r)})"
     if failed:
         msg += f" (missed: {', '.join(failed[:5])})"
     if not quiet_log or status != "success":
@@ -730,8 +771,602 @@ def recompute_all_dividend_meta() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _DAILY_HISTORY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_NEWS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_NEWS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_VOLATILITY_CACHE: tuple[float, dict[str, Any]] | None = None
 _CACHE_TTL_SECONDS = 900.0  # 15 minutes
+_SEARCH_CACHE_TTL_SECONDS = 300.0  # 5 minutes
+
+FINNHUB_PROFILE_CACHE_KEY = "finnhub_profile_cache_v1"
+PROFILE_CACHE_TTL_SECONDS = 30 * 86400  # 30 days
+
+_PROVIDER_LOCK = threading.Lock()
+_PROVIDER_CALLS: dict[str, list[float]] = {"tiingo": [], "finnhub": []}
+TIINGO_MAX_PER_HOUR = 40   # 20% buffer under Starter cap (50/hr)
+TIINGO_MAX_PER_DAY = 800   # 20% buffer under Starter cap (1,000/day)
+FINNHUB_MAX_PER_MIN = 48   # 20% buffer under Free cap (60/min)
+
+_ETF_UNDERLYING_MAP: dict[str, dict[str, Any]] = {
+    **{
+        s: {"ticker": "QQQ", "query": "Nasdaq 100 OR QQQ", "label": "Nasdaq-100 (QQQ)"}
+        for s in ("QQQI", "JEPQ", "GPIQ", "TDAQ", "QDTE", "YMAG")
+    },
+    **{
+        s: {"ticker": "SPY", "query": "S&P 500 OR SPY", "label": "S&P 500 (SPY)"}
+        for s in ("SPYI", "JEPI", "GPIX", "XPAY", "XDTE", "ISPY", "FEPI")
+    },
+    **{
+        s: {"ticker": "IWM", "query": "Russell 2000 OR IWM", "label": "Russell 2000 (IWM)"}
+        for s in ("IWMI", "RDTE", "IWM")
+    },
+    **{
+        s: {
+            "ticker": "SGOV",
+            "query": "Treasury bills OR Federal Reserve rates",
+            "label": "T-Bills & Fed Rates",
+            "use_market_news": True,
+        }
+        for s in ("SGOV", "CSHI", "USFR", "BIL", "SHV", "TBIL", "CLIP")
+    },
+    **{
+        s: {"ticker": "IBIT", "query": "Bitcoin ETF OR crypto market", "label": "Bitcoin & Crypto"}
+        for s in ("BTCI", "BLOX", "BITO", "YBIT", "CONY", "MSTY")
+    },
+    **{
+        s: {"ticker": "SMH", "query": "semiconductor stocks OR NVDA", "label": "Semiconductors (SMH)"}
+        for s in ("CHPY", "SMH", "SOXX", "SOXL")
+    },
+    **{
+        s: {"ticker": "SCHD", "query": "dividend ETF OR dividend stocks", "label": "Dividend Equities"}
+        for s in ("SCHD", "VYM", "DGRO", "DIVO", "VIG")
+    },
+    **{
+        s: {"ticker": "GLD", "query": "gold price OR gold ETF", "label": "Gold (GLD)"}
+        for s in ("IAUI", "GLD", "GLDM", "GDX")
+    },
+}
+
+
+def _mask_api_key(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if len(val) >= 6:
+        return f"••••{val[-4:]}"
+    return "••••"
+
+
+def _prune_provider_calls(provider: str, now_ts: float) -> list[float]:
+    window = 86400.0 if provider == "tiingo" else 60.0
+    cutoff = now_ts - window
+    kept = [t for t in _PROVIDER_CALLS.get(provider, []) if t >= cutoff]
+    _PROVIDER_CALLS[provider] = kept
+    return kept
+
+
+def _can_call_provider(provider: str) -> bool:
+    now_ts = time.time()
+    with _PROVIDER_LOCK:
+        kept = _prune_provider_calls(provider, now_ts)
+        if provider == "tiingo":
+            hr_cutoff = now_ts - 3600.0
+            hr_cnt = sum(1 for t in kept if t >= hr_cutoff)
+            return hr_cnt < TIINGO_MAX_PER_HOUR and len(kept) < TIINGO_MAX_PER_DAY
+        if provider == "finnhub":
+            return len(kept) < FINNHUB_MAX_PER_MIN
+        return False
+
+
+def _record_provider_call(provider: str) -> None:
+    now_ts = time.time()
+    with _PROVIDER_LOCK:
+        kept = _prune_provider_calls(provider, now_ts)
+        kept.append(now_ts)
+
+
+def _get_provider_key(provider: str) -> str:
+    if provider == "tiingo":
+        return (db.get_setting("tiingo_api_key", "") or "").strip()
+    if provider == "finnhub":
+        return (db.get_setting("finnhub_api_key", "") or "").strip()
+    return ""
+
+
+def get_api_providers_status() -> dict[str, Any]:
+    """Return masked configuration and live sliding-window quota status for optional API keys."""
+    tiingo_raw = _get_provider_key("tiingo")
+    finnhub_raw = _get_provider_key("finnhub")
+    tiingo_flag = (db.get_setting("tiingo_news_enabled", "auto") or "auto").strip().lower()
+    if not tiingo_raw:
+        t_news_status = "untested"
+    elif tiingo_flag == "true":
+        t_news_status = "enabled"
+    elif tiingo_flag == "false":
+        t_news_status = "starter_only"
+    else:
+        t_news_status = "untested"
+
+    now_ts = time.time()
+    with _PROVIDER_LOCK:
+        t_calls = list(_prune_provider_calls("tiingo", now_ts))
+        f_calls = list(_prune_provider_calls("finnhub", now_ts))
+    hr_cutoff = now_ts - 3600.0
+    t_used_hr = sum(1 for t in t_calls if t >= hr_cutoff)
+    return {
+        "tiingo": {
+            "connected": bool(tiingo_raw),
+            "masked_key": _mask_api_key(tiingo_raw),
+            "news_status": t_news_status,
+            "used_hour": t_used_hr,
+            "limit_hour": TIINGO_MAX_PER_HOUR,
+            "used_day": len(t_calls),
+            "limit_day": TIINGO_MAX_PER_DAY,
+        },
+        "finnhub": {
+            "connected": bool(finnhub_raw),
+            "masked_key": _mask_api_key(finnhub_raw),
+            "used_min": len(f_calls),
+            "limit_min": FINNHUB_MAX_PER_MIN,
+        },
+    }
+
+
+def save_api_provider_keys(
+    tiingo_key: str | None = None,
+    finnhub_key: str | None = None,
+) -> dict[str, Any]:
+    """Persist or clear optional Tiingo / Finnhub API keys without touching omitted providers."""
+    if tiingo_key is not None:
+        clean_t = str(tiingo_key).strip()
+        old_t = _get_provider_key("tiingo")
+        db.set_setting("tiingo_api_key", clean_t)
+        if clean_t != old_t:
+            db.set_setting("tiingo_news_enabled", "auto")
+    if finnhub_key is not None:
+        db.set_setting("finnhub_api_key", str(finnhub_key).strip())
+    _NEWS_CACHE.clear()
+    return get_api_providers_status()
+
+
+def test_api_provider_key(provider: str, key_override: str | None = None) -> dict[str, Any]:
+    """Validate a Tiingo or Finnhub API key and detect Tiingo News tier support."""
+    prov = (provider or "").strip().lower()
+    if prov not in ("tiingo", "finnhub"):
+        raise ValueError("Provider must be 'tiingo' or 'finnhub'.")
+    key = (key_override or "").strip() or _get_provider_key(prov)
+    if not key:
+        raise ValueError(f"Enter or save a {prov.title()} API key first.")
+
+    if prov == "tiingo":
+        test_url = f"https://api.tiingo.com/api/test?token={urllib.parse.quote(key)}"
+        req = urllib.request.Request(test_url, headers=_HEADERS)
+        _record_provider_call("tiingo")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise ValueError("Tiingo rejected this API key (HTTP 401/403).") from exc
+            if exc.code == 429:
+                raise ValueError("Tiingo rate limit reached (HTTP 429). Wait before retrying.") from exc
+            raise ValueError(f"Tiingo test failed (HTTP {exc.code}).") from exc
+        except Exception as exc:
+            raise ValueError(f"Could not reach Tiingo API: {exc}") from exc
+
+        msg_ok = str(data.get("message") or "Authenticated") if isinstance(data, dict) else "Authenticated"
+        news_supported = False
+        plan_note = "Starter Free (EOD + IEX; News requires paid tier)"
+        probe_url = f"https://api.tiingo.com/tiingo/news?tickers=SPY&limit=1&token={urllib.parse.quote(key)}"
+        probe_req = urllib.request.Request(probe_url, headers=_HEADERS)
+        _record_provider_call("tiingo")
+        try:
+            with urllib.request.urlopen(probe_req, timeout=10) as resp:
+                if resp.status == 200:
+                    news_supported = True
+                    plan_note = "Power+ (EOD + IEX + News)"
+                    if not (key_override or "").strip():
+                        db.set_setting("tiingo_news_enabled", "true")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (402, 403):
+                news_supported = False
+                if not (key_override or "").strip():
+                    db.set_setting("tiingo_news_enabled", "false")
+            elif exc.code == 429:
+                plan_note = "Key valid (News probe hit rate limit)"
+        except Exception:
+            plan_note = "Key valid (News endpoint unreachable)"
+
+        return {
+            "ok": True,
+            "provider": "tiingo",
+            "news_supported": news_supported,
+            "plan_note": plan_note,
+            "message": f"Tiingo connected ({msg_ok}) — {plan_note}.",
+            "market_providers": get_api_providers_status(),
+        }
+
+    # Finnhub validation
+    q_url = f"https://finnhub.io/api/v1/quote?symbol=SPY&token={urllib.parse.quote(key)}"
+    req = urllib.request.Request(q_url, headers=_HEADERS)
+    _record_provider_call("finnhub")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise ValueError("Finnhub rejected this API key (HTTP 401/403).") from exc
+        if exc.code == 429:
+            raise ValueError("Finnhub rate limit reached (HTTP 429). Wait a minute and retry.") from exc
+        raise ValueError(f"Finnhub test failed (HTTP {exc.code}).") from exc
+    except Exception as exc:
+        raise ValueError(f"Could not reach Finnhub API: {exc}") from exc
+
+    if isinstance(data, dict) and data.get("error"):
+        raise ValueError(f"Finnhub error: {data['error']}")
+    price_val = data.get("c") if isinstance(data, dict) else None
+    plan_note = "Free / Standard (60 req/min · Company & Market News)"
+    px_msg = f"SPY quote ${float(price_val):.2f}" if isinstance(price_val, (int, float)) and price_val > 0 else "API responded"
+    return {
+        "ok": True,
+        "provider": "finnhub",
+        "plan_note": plan_note,
+        "message": f"Finnhub connected ({px_msg}) — {plan_note}.",
+        "market_providers": get_api_providers_status(),
+    }
+
+
+def _fetch_tiingo_eod_history(symbol: str, years: int = 2) -> tuple[list[tuple[str, float]], list[dict[str, Any]]]:
+    """Fallback daily split-adjusted history & divCash events from Tiingo EOD API."""
+    sym = (symbol or "").strip().upper()
+    if not sym or sym.startswith("^"):
+        return [], []
+
+    key = _get_provider_key("tiingo")
+    if not key or not _can_call_provider("tiingo"):
+        return [], []
+
+    start_d = (config.now_eastern().date() - timedelta(days=365 * max(1, years) + 14)).isoformat()
+    tsym = urllib.parse.quote(sym.replace(".", "-"))
+    url = f"https://api.tiingo.com/tiingo/daily/{tsym}/prices?startDate={start_d}&token={urllib.parse.quote(key)}"
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("tiingo")
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return [], []
+
+        pairs: list[tuple[str, float]] = []
+        divs: list[dict[str, Any]] = []
+        for r in rows:
+            d_str = str(r.get("date") or "")[:10]
+            px = r.get("adjClose") if r.get("adjClose") is not None else r.get("close")
+            if d_str and px is not None:
+                try:
+                    fv = float(px)
+                    if fv > 0:
+                        pairs.append((d_str, round(fv, 4)))
+                except Exception:
+                    pass
+            dc = r.get("divCash")
+            if d_str and dc is not None:
+                try:
+                    dv = float(dc)
+                    if dv > 0:
+                        divs.append({"date": d_str, "amount": round(dv, 6)})
+                except Exception:
+                    pass
+        pairs.sort(key=lambda x: x[0])
+        divs.sort(key=lambda x: x["date"])
+        return pairs, divs
+    except Exception:
+        return [], []
+
+
+def fetch_tiingo_iex_batch_quotes(symbols: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch live US prices for up to 100 symbols in ONE Tiingo IEX batch request."""
+    clean = sorted({str(s).strip().upper() for s in (symbols or []) if s and str(s).strip() and not str(s).startswith("^")})
+    if not clean:
+        return {}
+    key = _get_provider_key("tiingo")
+    if not key or not _can_call_provider("tiingo"):
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(clean), 100):
+        chunk = clean[start : start + 100]
+        if not _can_call_provider("tiingo"):
+            break
+        tickers_param = ",".join(s.replace(".", "-") for s in chunk)
+        url = f"https://api.tiingo.com/iex/?tickers={urllib.parse.quote(tickers_param)}&token={urllib.parse.quote(key)}"
+        req = urllib.request.Request(url, headers=_HEADERS)
+        _record_provider_call("tiingo")
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                rows = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(rows, list):
+                continue
+            orig_map = {s.replace(".", "-"): s for s in chunk}
+            for r in rows:
+                t_raw = str(r.get("ticker") or "").strip().upper()
+                sym = orig_map.get(t_raw, t_raw)
+                px = r.get("tngoLast") or r.get("last") or r.get("mid") or r.get("prevClose")
+                if px is None:
+                    continue
+                try:
+                    price = float(px)
+                    if price <= 0:
+                        continue
+                    prev_raw = r.get("prevClose")
+                    prev_close = float(prev_raw) if (prev_raw is not None and float(prev_raw) > 0) else price
+                except Exception:
+                    continue
+                day_chg = round(price - prev_close, 4)
+                day_chg_pct = round((day_chg / prev_close * 100.0) if prev_close > 0 else 0.0, 4)
+                out[sym] = {
+                    "symbol": sym,
+                    "name": "",
+                    "price": round(price, 4),
+                    "prev_close": round(prev_close, 4),
+                    "day_change": day_chg,
+                    "day_change_pct": day_chg_pct,
+                    "currency": "USD",
+                    "dividends": [],
+                    "source": "tiingo_iex",
+                }
+        except Exception:
+            continue
+    return out
+
+
+def fetch_finnhub_quote(symbol: str) -> dict[str, Any] | None:
+    """Fetch a single real-time US quote from Finnhub /api/v1/quote."""
+    sym = (symbol or "").strip().upper()
+    if not sym or sym.startswith("^"):
+        return None
+    key = _get_provider_key("finnhub")
+    if not key or not _can_call_provider("finnhub"):
+        return None
+    url = f"https://finnhub.io/api/v1/quote?symbol={urllib.parse.quote(_yahoo_ticker(sym))}&token={urllib.parse.quote(key)}"
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("finnhub")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        c = data.get("c")
+        if c is None or float(c) <= 0:
+            return None
+        price = float(c)
+        pc = data.get("pc")
+        prev_close = float(pc) if (pc is not None and float(pc) > 0) else price
+        day_chg = round(price - prev_close, 4)
+        day_chg_pct = round((day_chg / prev_close * 100.0) if prev_close > 0 else 0.0, 4)
+        return {
+            "symbol": sym,
+            "name": "",
+            "price": round(price, 4),
+            "prev_close": round(prev_close, 4),
+            "day_change": day_chg,
+            "day_change_pct": day_chg_pct,
+            "currency": "USD",
+            "dividends": [],
+            "source": "finnhub",
+        }
+    except Exception:
+        return None
+
+
+def fetch_tiingo_monthly_closes(symbol: str, years: int = 5) -> dict[str, dict[str, float]]:
+    """Fetch split-adjusted monthly closes + dividend totals from Tiingo EOD API."""
+    sym = (symbol or "").strip().upper()
+    if not sym or sym.startswith("^"):
+        return {}
+    key = _get_provider_key("tiingo")
+    if not key or not _can_call_provider("tiingo"):
+        return {}
+    start_d = (config.now_eastern().date() - timedelta(days=365 * max(1, years) + 31)).isoformat()
+    tsym = urllib.parse.quote(sym.replace(".", "-"))
+    url = (
+        f"https://api.tiingo.com/tiingo/daily/{tsym}/prices"
+        f"?startDate={start_d}&resampleFreq=monthly&token={urllib.parse.quote(key)}"
+    )
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("tiingo")
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return {}
+        out: dict[str, dict[str, float]] = {}
+        for r in rows:
+            d_str = str(r.get("date") or "")[:7]
+            px = r.get("adjClose") if r.get("adjClose") is not None else r.get("close")
+            if not d_str or px is None:
+                continue
+            try:
+                val = float(px)
+                if val <= 0:
+                    continue
+                dv = float(r.get("divCash") or 0.0)
+                out[d_str] = {"close": round(val, 4), "div": round(max(0.0, dv), 6)}
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def _normalize_finnhub_sector(industry: str) -> str:
+    txt = (industry or "").strip().lower()
+    if not txt:
+        return ""
+    rules = [
+        (("semiconductor", "software", "technology", "it services", "computer", "hardware"), "Technology"),
+        (("bank", "financial", "insurance", "capital markets", "asset management", "credit"), "Financials"),
+        (("health", "biotech", "pharma", "medical", "life sciences"), "Healthcare"),
+        (("energy", "oil", "gas", "petroleum", "pipeline"), "Energy"),
+        (("utility", "utilities", "electric", "water"), "Utilities"),
+        (("real estate", "reit", "property"), "Real Estate / REIT"),
+        (("media", "communication", "telecom", "entertainment", "interactive"), "Communication Services"),
+        (("retail", "auto", "apparel", "hotel", "restaurant", "consumer discretionary", "leisure"), "Consumer Discretionary"),
+        (("food", "beverage", "household", "tobacco", "consumer products", "grocery"), "Consumer Staples"),
+        (("aerospace", "defense", "industrial", "machinery", "building", "transport", "airline", "logistics"), "Industrials"),
+        (("chemical", "mining", "metal", "steel", "paper", "material"), "Materials"),
+    ]
+    for keys, label in rules:
+        if any(k in txt for k in keys):
+            return label
+    return industry.strip()[:40]
+
+
+def get_finnhub_profiles(symbols: list[str], max_live: int = 8) -> dict[str, dict[str, Any]]:
+    """Return 30-day cached Finnhub profile2 sector/region data for stock tickers."""
+    clean = sorted({str(s).strip().upper() for s in (symbols or []) if s and str(s).strip() and not str(s).startswith("^")})
+    if not clean:
+        return {}
+    now_ts = time.time()
+    cache: dict[str, dict[str, Any]] = {}
+    try:
+        raw = db.get_setting(FINNHUB_PROFILE_CACHE_KEY, "")
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                cache = parsed
+    except Exception:
+        cache = {}
+
+    out: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for sym in clean:
+        entry = cache.get(sym)
+        if isinstance(entry, dict) and (now_ts - float(entry.get("fetched_ts") or 0.0)) < PROFILE_CACHE_TTL_SECONDS:
+            if not entry.get("not_found") and entry.get("sector"):
+                out[sym] = entry
+        else:
+            missing.append(sym)
+
+    key = _get_provider_key("finnhub")
+    dirty = False
+    if key and missing:
+        for sym in missing[:max_live]:
+            if not _can_call_provider("finnhub"):
+                break
+            url = (
+                f"https://finnhub.io/api/v1/stock/profile2"
+                f"?symbol={urllib.parse.quote(_yahoo_ticker(sym))}&token={urllib.parse.quote(key)}"
+            )
+            req = urllib.request.Request(url, headers=_HEADERS)
+            _record_provider_call("finnhub")
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                ind = str((data or {}).get("finnhubIndustry") or "").strip() if isinstance(data, dict) else ""
+                country = str((data or {}).get("country") or "").strip().upper() if isinstance(data, dict) else ""
+                if ind or (isinstance(data, dict) and data.get("name")):
+                    sector = _normalize_finnhub_sector(ind) or "Multi-Sector / Thematic"
+                    rec = {
+                        "name": str(data.get("name") or sym).strip(),
+                        "industry": ind,
+                        "sector": sector,
+                        "country": country,
+                        "region": "United States" if country in ("US", "USA", "") else "International",
+                        "exchange": str(data.get("exchange") or "").strip(),
+                        "market_cap": data.get("marketCapitalization"),
+                        "fetched_ts": now_ts,
+                    }
+                    cache[sym] = rec
+                    out[sym] = rec
+                else:
+                    cache[sym] = {"not_found": True, "fetched_ts": now_ts}
+                dirty = True
+            except Exception:
+                continue
+
+    if dirty:
+        try:
+            db.set_setting(FINNHUB_PROFILE_CACHE_KEY, json.dumps(cache))
+        except Exception:
+            pass
+    return out
+
+
+def search_symbols(query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Autocomplete ticker search using Finnhub /search (when configured) with Yahoo Search fallback."""
+    q_raw = (query or "").strip()
+    if len(q_raw) < 1:
+        return []
+    q_key = f"{q_raw.upper()}:{limit}"
+    now_mono = time.monotonic()
+    cached = _SEARCH_CACHE.get(q_key)
+    if cached and (now_mono - cached[0]) < _SEARCH_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    allow_dots = "." in q_raw
+
+    fh_key = _get_provider_key("finnhub")
+    if fh_key and _can_call_provider("finnhub"):
+        url = f"https://finnhub.io/api/v1/search?q={urllib.parse.quote(q_raw)}&token={urllib.parse.quote(fh_key)}"
+        req = urllib.request.Request(url, headers=_HEADERS)
+        _record_provider_call("finnhub")
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for r in (data.get("result") or []) if isinstance(data, dict) else []:
+                sym = str(r.get("symbol") or "").strip().upper()
+                if not sym or sym in seen or (not allow_dots and "." in sym):
+                    continue
+                qtype = str(r.get("type") or "Equity").strip()
+                if qtype and qtype.lower() not in ("common stock", "etp", "etf", "adr", "equity", "reit", "closed-end fund"):
+                    continue
+                seen.add(sym)
+                items.append({
+                    "symbol": sym,
+                    "name": str(r.get("description") or sym).strip().title(),
+                    "type": "ETF" if "et" in qtype.lower() else qtype,
+                    "exchange": "US",
+                    "source": "finnhub",
+                })
+                if len(items) >= limit:
+                    break
+        except Exception:
+            items = []
+
+    if not items:
+        url = (
+            f"https://query1.finance.yahoo.com/v1/finance/search"
+            f"?q={urllib.parse.quote(q_raw)}&quotesCount={max(10, limit)}&newsCount=0"
+        )
+        req = urllib.request.Request(url, headers=_HEADERS)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for r in (data.get("quotes") or []) if isinstance(data, dict) else []:
+                sym = str(r.get("symbol") or "").strip().upper()
+                qtype = str(r.get("quoteType") or "").strip().upper()
+                if not sym or sym in seen or (not allow_dots and "." in sym):
+                    continue
+                if qtype and qtype not in ("EQUITY", "ETF", "MUTUALFUND"):
+                    continue
+                seen.add(sym)
+                items.append({
+                    "symbol": sym,
+                    "name": str(r.get("shortname") or r.get("longname") or sym).strip(),
+                    "type": "ETF" if qtype == "ETF" else ("Fund" if qtype == "MUTUALFUND" else "Stock"),
+                    "exchange": str(r.get("exchDisp") or r.get("exchange") or "").strip(),
+                    "source": "yahoo",
+                })
+                if len(items) >= limit:
+                    break
+        except Exception:
+            pass
+
+    if items:
+        _SEARCH_CACHE[q_key] = (now_mono, items)
+    return items
 
 
 def _rolling_sma(closes: list[tuple[str, float]], window: int) -> list[dict[str, Any]]:
@@ -810,7 +1445,15 @@ def fetch_yahoo_daily_history(symbol: str, range_str: str = "2y") -> dict[str, A
                     continue
             ex_divs.sort(key=lambda x: x["date"])
 
-    # Fallback to local market_dividends / market_quotes if Yahoo returned nothing
+    # Fallback to Tiingo EOD (if key configured & under quota), then local DB
+    if not daily_pairs:
+        t_pairs, t_divs = _fetch_tiingo_eod_history(sym, years=2)
+        if t_pairs:
+            daily_pairs = t_pairs
+        if not ex_divs and t_divs:
+            ex_divs = t_divs
+
+    # Fallback to local market_dividends / market_quotes if Yahoo & Tiingo returned nothing
     if not daily_pairs:
         with db.get_conn() as conn:
             q_row = conn.execute(
@@ -874,25 +1517,241 @@ def fetch_yahoo_daily_history(symbol: str, range_str: str = "2y") -> dict[str, A
     return payload
 
 
-def fetch_symbol_news(symbol: str, limit: int = 12) -> list[dict[str, Any]]:
-    """Fetch recent market news headlines for a ticker from Yahoo Finance search API."""
-    sym = symbol.strip().upper()
+def _parse_rss_datetime_iso(raw_dt: str | None) -> str | None:
+    if not raw_dt:
+        return None
+    try:
+        dt = email.utils.parsedate_to_datetime(raw_dt.strip())
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(config.eastern_tz(dt)).isoformat()
+    except Exception:
+        return None
+
+
+def _fetch_finnhub_company_news(symbol: str, days: int = 30, limit: int = 12) -> list[dict[str, Any]]:
+    key = _get_provider_key("finnhub")
+    sym = (symbol or "").strip().upper()
+    if not key or not sym or not _can_call_provider("finnhub"):
+        return []
+    today_d = config.now_eastern().date()
+    from_d = (today_d - timedelta(days=max(1, days))).isoformat()
+    url = (
+        f"https://finnhub.io/api/v1/company-news?symbol={urllib.parse.quote(_yahoo_ticker(sym))}"
+        f"&from={from_d}&to={today_d.isoformat()}&token={urllib.parse.quote(key)}"
+    )
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("finnhub")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for n in rows:
+            title = (n.get("headline") or "").strip()
+            link = (n.get("url") or "").strip()
+            if not title or not link:
+                continue
+            pub_iso = None
+            ts = n.get("datetime")
+            if ts:
+                try:
+                    dt = datetime.fromtimestamp(int(ts), timezone.utc)
+                    pub_iso = dt.astimezone(config.eastern_tz(dt)).isoformat()
+                except Exception:
+                    pub_iso = None
+            out.append({
+                "title": title,
+                "publisher": (n.get("source") or "Finnhub").strip(),
+                "published_at": pub_iso,
+                "url": link,
+                "source": "finnhub",
+            })
+        out.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+        return out[:limit]
+    except Exception:
+        return []
+
+
+def _fetch_finnhub_market_news(limit: int = 12) -> list[dict[str, Any]]:
+    key = _get_provider_key("finnhub")
+    if not key or not _can_call_provider("finnhub"):
+        return []
+    url = f"https://finnhub.io/api/v1/news?category=general&token={urllib.parse.quote(key)}"
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("finnhub")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for n in rows:
+            title = (n.get("headline") or "").strip()
+            link = (n.get("url") or "").strip()
+            if not title or not link:
+                continue
+            pub_iso = None
+            ts = n.get("datetime")
+            if ts:
+                try:
+                    dt = datetime.fromtimestamp(int(ts), timezone.utc)
+                    pub_iso = dt.astimezone(config.eastern_tz(dt)).isoformat()
+                except Exception:
+                    pub_iso = None
+            out.append({
+                "title": title,
+                "publisher": (n.get("source") or "Finnhub").strip(),
+                "published_at": pub_iso,
+                "url": link,
+                "source": "finnhub",
+            })
+        out.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+        return out[:limit]
+    except Exception:
+        return []
+
+
+def _fetch_tiingo_news(tickers: list[str], limit: int = 12) -> list[dict[str, Any]]:
+    key = _get_provider_key("tiingo")
+    flag = (db.get_setting("tiingo_news_enabled", "auto") or "auto").strip().lower()
+    clean_syms = [s.strip().upper().replace(".", "-") for s in (tickers or []) if s and s.strip()]
+    if not key or flag == "false" or not clean_syms or not _can_call_provider("tiingo"):
+        return []
+    url = (
+        f"https://api.tiingo.com/tiingo/news?tickers={urllib.parse.quote(','.join(clean_syms[:6]))}"
+        f"&limit={max(1, min(25, limit))}&sortBy=publishedDate&token={urllib.parse.quote(key)}"
+    )
+    req = urllib.request.Request(url, headers=_HEADERS)
+    _record_provider_call("tiingo")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for n in rows:
+            title = (n.get("title") or "").strip()
+            link = (n.get("url") or "").strip()
+            if not title or not link:
+                continue
+            pub_raw = (n.get("publishedDate") or "").strip()
+            pub_iso = None
+            if pub_raw:
+                try:
+                    dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+                    pub_iso = dt.astimezone(config.eastern_tz(dt)).isoformat()
+                except Exception:
+                    pub_iso = None
+            pub_name = (n.get("source") or urllib.parse.urlparse(link).netloc or "Tiingo").strip()
+            out.append({
+                "title": title,
+                "publisher": pub_name,
+                "published_at": pub_iso,
+                "url": link,
+                "source": "tiingo",
+            })
+        if out and flag == "auto":
+            try:
+                db.set_setting("tiingo_news_enabled", "true")
+            except Exception:
+                pass
+        return out[:limit]
+    except urllib.error.HTTPError as exc:
+        if exc.code in (402, 403):
+            try:
+                db.set_setting("tiingo_news_enabled", "false")
+            except Exception:
+                pass
+        return []
+    except Exception:
+        return []
+
+
+def _fetch_yahoo_rss_news(symbol: str, limit: int = 12) -> list[dict[str, Any]]:
+    sym = (symbol or "").strip().upper()
     if not sym:
         return []
-    now_mono = time.monotonic()
-    cached = _NEWS_CACHE.get(sym)
-    if cached and (now_mono - cached[0]) < _CACHE_TTL_SECONDS:
-        return cached[1][:limit]
+    ysym = urllib.parse.quote(_yahoo_ticker(sym))
+    url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ysym}&region=US&lang=en-US"
+    req = urllib.request.Request(url, headers=_HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+        out: list[dict[str, Any]] = []
+        for item in root.findall(".//item"):
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if not title or not link:
+                continue
+            pub_iso = _parse_rss_datetime_iso(item.findtext("pubDate"))
+            src_el = item.findtext("source")
+            pub_name = (src_el or "Yahoo Finance").strip()
+            out.append({
+                "title": title,
+                "publisher": pub_name,
+                "published_at": pub_iso,
+                "url": link,
+                "source": "yahoo_rss",
+            })
+        out.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+        return out[:limit]
+    except Exception:
+        return []
 
+
+def _fetch_google_news_rss(query: str, limit: int = 12) -> list[dict[str, Any]]:
+    q = (query or "").strip()
+    if not q:
+        return []
+    url = (
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}"
+        "&hl=en-US&gl=US&ceid=US:en"
+    )
+    req = urllib.request.Request(url, headers=_HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+        out: list[dict[str, Any]] = []
+        for item in root.findall(".//item"):
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if not title or not link:
+                continue
+            src_el = (item.findtext("source") or "").strip()
+            publisher = src_el or "Google News"
+            if src_el and title.endswith(f" - {src_el}"):
+                title = title[: -(len(src_el) + 3)].strip()
+            pub_iso = _parse_rss_datetime_iso(item.findtext("pubDate"))
+            out.append({
+                "title": title,
+                "publisher": publisher,
+                "published_at": pub_iso,
+                "url": link,
+                "source": "google_rss",
+            })
+        out.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+        return out[:limit]
+    except Exception:
+        return []
+
+
+def _fetch_yahoo_search_news(symbol: str, limit: int = 12) -> list[dict[str, Any]]:
+    sym = (symbol or "").strip().upper()
+    if not sym:
+        return []
     ysym = urllib.parse.quote(_yahoo_ticker(sym))
     hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
-    items: list[dict[str, Any]] = []
     for host in hosts:
         url = f"https://{host}/v1/finance/search?q={ysym}&quotesCount=0&newsCount={max(limit, 12)}"
         req = urllib.request.Request(url, headers=_HEADERS)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            out: list[dict[str, Any]] = []
             for n in data.get("news") or []:
                 title = (n.get("title") or "").strip()
                 link = (n.get("link") or "").strip()
@@ -902,23 +1761,165 @@ def fetch_symbol_news(symbol: str, limit: int = 12) -> list[dict[str, Any]]:
                 pub_iso = None
                 if pub_ts:
                     try:
-                        pub_iso = datetime.fromtimestamp(int(pub_ts), timezone.utc).astimezone(config.eastern_tz()).isoformat()
+                        dt = datetime.fromtimestamp(int(pub_ts), timezone.utc)
+                        pub_iso = dt.astimezone(config.eastern_tz(dt)).isoformat()
                     except Exception:
                         pub_iso = None
-                items.append({
+                out.append({
                     "title": title,
-                    "publisher": (n.get("publisher") or urllib.parse.urlparse(link).netloc or "Market News").strip(),
+                    "publisher": (n.get("publisher") or urllib.parse.urlparse(link).netloc or "Yahoo Finance").strip(),
                     "published_at": pub_iso,
                     "url": link,
+                    "source": "yahoo",
                 })
-            break
+            out.sort(key=lambda x: x.get("published_at") or "", reverse=True)
+            return out[:limit]
         except Exception:
             continue
+    return []
 
-    items.sort(key=lambda x: x.get("published_at") or "", reverse=True)
-    if items:
-        _NEWS_CACHE[sym] = (now_mono, items)
-    return items[:limit]
+
+def fetch_symbol_news(
+    symbol: str,
+    limit: int = 12,
+    mode: str = "ticker",
+    force_refresh: bool = False,
+    portfolio_symbols: list[str] | None = None,
+) -> dict[str, Any]:
+    """Fetch deduplicated, recency-sorted news from Finnhub, Tiingo (if enabled), Yahoo & Google RSS."""
+    sym = (symbol or "").strip().upper()
+    norm_mode = (mode or "ticker").strip().lower()
+    if norm_mode not in ("ticker", "underlying", "portfolio"):
+        norm_mode = "ticker"
+
+    top_syms = [s.strip().upper() for s in (portfolio_symbols or []) if s and s.strip()][:5]
+    if not top_syms and sym:
+        top_syms = [sym]
+
+    if norm_mode == "portfolio":
+        cache_key = f"portfolio:{','.join(top_syms)}"
+        ctx_label = f"Portfolio ({', '.join(top_syms[:3])})" if top_syms else "Portfolio"
+    elif norm_mode == "underlying":
+        u_info = _ETF_UNDERLYING_MAP.get(sym)
+        cache_key = f"underlying:{sym}"
+        ctx_label = f"{sym} → {u_info['label']}" if u_info else f"{sym} & Market"
+    else:
+        cache_key = f"ticker:{sym}"
+        ctx_label = sym or "Market"
+
+    now_mono = time.monotonic()
+    if not force_refresh:
+        cached = _NEWS_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _CACHE_TTL_SECONDS:
+            return cached[1]
+
+    tasks: list[tuple[str, Any, tuple[Any, ...]]] = []
+    if norm_mode == "portfolio":
+        tasks.append(("finnhub_mkt", _fetch_finnhub_market_news, (10,)))
+        for s in top_syms[:2]:
+            tasks.append((f"finnhub_{s}", _fetch_finnhub_company_news, (s, 14, 6)))
+        if top_syms:
+            tasks.append(("tiingo_port", _fetch_tiingo_news, (top_syms, 12)))
+        for s in top_syms[:3]:
+            tasks.append((f"yrss_{s}", _fetch_yahoo_rss_news, (s, 6)))
+        if top_syms:
+            g_q = " OR ".join(top_syms[:3]) + " ETF when:14d"
+            tasks.append(("grss_port", _fetch_google_news_rss, (g_q, 10)))
+    elif norm_mode == "underlying":
+        u_info = _ETF_UNDERLYING_MAP.get(sym)
+        if u_info and u_info.get("use_market_news"):
+            tasks.append(("finnhub_mkt", _fetch_finnhub_market_news, (10,)))
+            tasks.append(("grss_und", _fetch_google_news_rss, (f"{u_info['query']} when:14d", 10)))
+            if sym:
+                tasks.append(("yrss_sym", _fetch_yahoo_rss_news, (sym, 6)))
+        elif u_info:
+            u_tkr = u_info["ticker"]
+            tasks.append(("finnhub_und", _fetch_finnhub_company_news, (u_tkr, 14, 10)))
+            tasks.append(("tiingo_und", _fetch_tiingo_news, ([u_tkr], 10)))
+            tasks.append(("yrss_und", _fetch_yahoo_rss_news, (u_tkr, 8)))
+            tasks.append(("grss_und", _fetch_google_news_rss, (f"{u_info['query']} when:14d", 10)))
+        else:
+            tasks.append(("finnhub_mkt", _fetch_finnhub_market_news, (10,)))
+            q_fb = f"{sym} stock OR market when:14d" if sym else "stock market when:7d"
+            tasks.append(("grss_und", _fetch_google_news_rss, (q_fb, 10)))
+    else:
+        if sym:
+            tasks.append(("finnhub_co", _fetch_finnhub_company_news, (sym, 30, 12)))
+            tasks.append(("tiingo_co", _fetch_tiingo_news, ([sym], 12)))
+            tasks.append(("yrss_co", _fetch_yahoo_rss_news, (sym, 10)))
+            tasks.append(("grss_co", _fetch_google_news_rss, (f'"{sym}" ETF OR stock when:30d', 10)))
+            tasks.append(("ysearch_co", _fetch_yahoo_search_news, (sym, 10)))
+
+    raw_items: list[dict[str, Any]] = []
+    if tasks:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futs = [pool.submit(fn, *args) for _, fn, args in tasks]
+            for fut in as_completed(futs):
+                try:
+                    res = fut.result()
+                    if res:
+                        raw_items.extend(res)
+                except Exception:
+                    continue
+
+    # Deduplicate by normalized title & URL, preferring keyed APIs over RSS/search
+    source_rank = {"finnhub": 0, "tiingo": 1, "yahoo_rss": 2, "google_rss": 3, "yahoo": 4}
+    raw_items.sort(key=lambda x: source_rank.get(x.get("source") or "yahoo", 9))
+
+    seen_titles: set[str] = set()
+    seen_urls: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    now_et = config.now_eastern()
+
+    for it in raw_items:
+        title = (it.get("title") or "").strip()
+        url = (it.get("url") or "").strip()
+        if not title or not url:
+            continue
+        norm_t = re.sub(r"[^a-z0-9]+", "", title.lower())[:72]
+        clean_u = url.split("?", 1)[0].rstrip("/").lower()
+        if (norm_t and norm_t in seen_titles) or (clean_u and clean_u in seen_urls):
+            continue
+        if norm_t:
+            seen_titles.add(norm_t)
+        if clean_u:
+            seen_urls.add(clean_u)
+
+        age_days: float | None = None
+        pub_iso = it.get("published_at")
+        if pub_iso:
+            try:
+                pub_dt = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
+                age_days = round(max(0.0, (now_et - pub_dt).total_seconds() / 86400.0), 1)
+            except Exception:
+                age_days = None
+
+        deduped.append({
+            "title": title,
+            "publisher": it.get("publisher") or "Market News",
+            "published_at": pub_iso,
+            "url": url,
+            "source": it.get("source") or "yahoo",
+            "age_days": age_days,
+            "is_stale": bool(age_days is not None and age_days > 30.0),
+        })
+
+    # Strictly sort by publish timestamp descending (timestamped items first)
+    deduped.sort(key=lambda x: (x.get("published_at") is not None, x.get("published_at") or ""), reverse=True)
+    final_items = deduped[:limit]
+    sources_used = sorted({str(it.get("source") or "") for it in final_items if it.get("source")})
+
+    payload = {
+        "symbol": sym,
+        "mode": norm_mode,
+        "context_label": ctx_label,
+        "sources_used": sources_used,
+        "fetched_at": config.utc_iso(),
+        "items": final_items,
+    }
+    if final_items:
+        _NEWS_CACHE[cache_key] = (now_mono, payload)
+    return payload
 
 
 def estimate_dividend_income(symbol: str, mode: str = "amount", value: float = 10000.0) -> dict[str, Any]:
@@ -980,6 +1981,169 @@ def estimate_dividend_income(symbol: str, mode: str = "amount", value: float = 1
     }
 
 
+def fetch_volatility_indices() -> dict[str, Any]:
+    """Fetch 2-year daily closes for ^VIX and ^VXN with regime analysis and cached offline fallback."""
+    global _VOLATILITY_CACHE
+    now_mono = time.monotonic()
+    if _VOLATILITY_CACHE and (now_mono - _VOLATILITY_CACHE[0]) < _CACHE_TTL_SECONDS:
+        return _VOLATILITY_CACHE[1]
+
+    specs = [
+        {
+            "symbol": "^VIX",
+            "key": "vix",
+            "label": "VIX",
+            "subtitle": "S&P 500 insurance price",
+            "cheap_threshold": 15.0,
+            "expensive_threshold": 22.0,
+        },
+        {
+            "symbol": "^VXN",
+            "key": "vxn",
+            "label": "VXN",
+            "subtitle": "Nasdaq 100 insurance price",
+            "cheap_threshold": 18.0,
+            "expensive_threshold": 26.0,
+        },
+    ]
+
+    raw_by_sym: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = {pool.submit(fetch_yahoo_daily_history, sp["symbol"], "2y"): sp["symbol"] for sp in specs}
+        for fut in as_completed(futs):
+            sym = futs[fut]
+            try:
+                raw_by_sym[sym] = fut.result() or {}
+            except Exception:
+                raw_by_sym[sym] = {}
+
+    indices: list[dict[str, Any]] = []
+    latest_dates: list[str] = []
+    for sp in specs:
+        hist = raw_by_sym.get(sp["symbol"]) or {}
+        closes = [
+            {"date": str(pt["date"]), "close": round(float(pt["close"]), 2)}
+            for pt in (hist.get("daily_closes") or [])
+            if pt.get("date") and pt.get("close") is not None
+        ]
+        vals = [pt["close"] for pt in closes]
+        latest = vals[-1] if vals else None
+        prev_close = vals[-2] if len(vals) >= 2 else latest
+        change = round(latest - prev_close, 2) if (latest is not None and prev_close is not None) else None
+        change_pct = (
+            round((change / prev_close) * 100.0, 2)
+            if (change is not None and prev_close is not None and prev_close > 0)
+            else 0.0
+        )
+        close_date = closes[-1]["date"] if closes else hist.get("close_date")
+        if close_date:
+            latest_dates.append(str(close_date))
+
+        low_2y = round(min(vals), 2) if vals else None
+        high_2y = round(max(vals), 2) if vals else None
+        median_2y = round(float(statistics.median(vals)), 2) if vals else None
+        percentile_2y = (
+            round((sum(1 for v in vals if v <= latest) / len(vals)) * 100.0, 1)
+            if (vals and latest is not None)
+            else None
+        )
+
+        if latest is None:
+            regime, regime_label = "unknown", "Unavailable"
+        elif latest < sp["cheap_threshold"]:
+            regime, regime_label = "cheap", "Cheap"
+        elif latest >= sp["expensive_threshold"]:
+            regime, regime_label = "elevated", "Elevated"
+        else:
+            regime, regime_label = "normal", "Normal"
+
+        indices.append({
+            "key": sp["key"],
+            "symbol": sp["symbol"],
+            "label": sp["label"],
+            "subtitle": sp["subtitle"],
+            "latest": latest,
+            "prev_close": prev_close,
+            "change": change,
+            "change_pct": change_pct,
+            "close_date": close_date,
+            "low_2y": low_2y,
+            "high_2y": high_2y,
+            "median_2y": median_2y,
+            "percentile_2y": percentile_2y,
+            "cheap_threshold": sp["cheap_threshold"],
+            "expensive_threshold": sp["expensive_threshold"],
+            "regime": regime,
+            "regime_label": regime_label,
+            "daily_closes": closes,
+        })
+
+    regimes = [idx["regime"] for idx in indices if idx["regime"] != "unknown"]
+    if regimes and all(r == "cheap" for r in regimes):
+        overall_regime = "cheap"
+        overall_label = "Cheap"
+        guidance_title = "Cheap volatility window"
+        guidance_sub = (
+            "Option insurance is inexpensive today relative to its 2-year range; "
+            "covered-call premiums tend to be leaner."
+        )
+    elif regimes and ("elevated" in regimes) and ("cheap" not in regimes):
+        overall_regime = "elevated"
+        overall_label = "Elevated"
+        guidance_title = "Elevated volatility stretch"
+        guidance_sub = (
+            "Option insurance is expensive today; options-income premiums and roll credits "
+            "are typically richer."
+        )
+    else:
+        overall_regime = "normal"
+        overall_label = "Normal"
+        guidance_title = "A normal day to roll"
+        guidance_sub = "Insurance is neither cheap nor expensive today."
+
+    has_data = any(bool(idx["daily_closes"]) for idx in indices)
+    if has_data:
+        payload: dict[str, Any] = {
+            "empty": False,
+            "as_of": max(latest_dates) if latest_dates else None,
+            "overall_regime": overall_regime,
+            "overall_label": overall_label,
+            "guidance_title": guidance_title,
+            "guidance_sub": guidance_sub,
+            "indices": indices,
+            "stale": False,
+            "cached_at": config.utc_iso(),
+        }
+        _VOLATILITY_CACHE = (now_mono, payload)
+        try:
+            db.set_setting("reports_volatility_cache_v1", json.dumps(payload))
+        except Exception:
+            pass
+        return payload
+
+    # Offline fallback from last persisted cache
+    try:
+        raw_cached = db.get_setting("reports_volatility_cache_v1")
+        if raw_cached:
+            saved = json.loads(raw_cached)
+            if isinstance(saved, dict) and any(bool(i.get("daily_closes")) for i in (saved.get("indices") or [])):
+                saved["stale"] = True
+                return saved
+    except Exception:
+        pass
+
+    return {
+        "empty": True,
+        "as_of": None,
+        "overall_regime": "normal",
+        "overall_label": "Unavailable",
+        "guidance_title": "Volatility data unavailable",
+        "guidance_sub": "Could not load VIX or VXN history right now. Try again shortly.",
+        "indices": indices,
+        "stale": False,
+    }
+
+
 def fetch_watchlist_symbol_metrics(symbol: str) -> dict[str, Any] | None:
     """Fetch live price, 52W range, % off 52W high, TTM yield, and 52W weekly sparkline."""
     sym = symbol.strip().upper()
@@ -988,7 +2152,48 @@ def fetch_watchlist_symbol_metrics(symbol: str) -> dict[str, Any] | None:
     ysym = urllib.parse.quote(_yahoo_ticker(sym))
     res, _ = _fetch_yahoo_chart(ysym, "range=1y&interval=1d&events=div")
     if not res:
-        return None
+        # Fallback to Tiingo EOD (+ optional Finnhub live price overlay)
+        t_pairs, t_divs = _fetch_tiingo_eod_history(sym, years=1)
+        if not t_pairs:
+            return None
+        daily_bars_t = [(date.fromisoformat(d_s), float(c_v)) for d_s, c_v in t_pairs]
+        price = daily_bars_t[-1][1]
+        prev_close = daily_bars_t[-2][1] if len(daily_bars_t) >= 2 else price
+        fq = fetch_finnhub_quote(sym)
+        if fq and fq.get("price"):
+            price = float(fq["price"])
+            prev_close = float(fq.get("prev_close") or prev_close)
+        day_chg = round(price - prev_close, 4)
+        day_chg_pct = round((day_chg / prev_close * 100.0) if prev_close > 0 else 0.0, 4)
+        close_vals_t = [c for _, c in daily_bars_t]
+        w52_high = max(max(close_vals_t), price)
+        w52_low = min(min(close_vals_t), price)
+        pct_from_high = round(((price - w52_high) / w52_high) * 100.0, 2) if w52_high > 0 else None
+        weekly_map_t: dict[tuple[int, int], tuple[date, float]] = {}
+        for d_b, c_b in daily_bars_t:
+            iso = d_b.isocalendar()
+            weekly_map_t[(iso.year, iso.week)] = (d_b, c_b)
+        spark_t = [
+            {"date": d_b.isoformat(), "close": round(c_b, 4)}
+            for _, (d_b, c_b) in sorted(weekly_map_t.items(), key=lambda kv: kv[1][0])
+        ][-53:]
+        cutoff_1y_t = (config.now_eastern().date() - timedelta(days=365)).isoformat()
+        ttm_dps_t = sum(float(ev["amount"]) for ev in t_divs if ev["date"] >= cutoff_1y_t)
+        fwd_y_t = round((ttm_dps_t / price) * 100.0, 2) if (ttm_dps_t > 0 and price > 0) else 0.0
+        return {
+            "symbol": sym,
+            "name": sym,
+            "price": round(price, 4),
+            "prev_close": round(prev_close, 4),
+            "day_change": day_chg,
+            "day_change_pct": day_chg_pct,
+            "week52_high": round(w52_high, 4),
+            "week52_low": round(w52_low, 4),
+            "pct_from_high": pct_from_high,
+            "forward_yield": fwd_y_t,
+            "sparkline": spark_t,
+            "updated_at": config.utc_iso(),
+        }
 
     meta = res.get("meta") or {}
     timestamps = res.get("timestamp") or []

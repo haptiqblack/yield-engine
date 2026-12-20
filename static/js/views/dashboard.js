@@ -585,7 +585,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
   root.querySelector("#dash-acct").onchange = async (e) => {
     state.accountId = e.target.value;
     try {
-      await renderDashboard(root);
+      await withPreservedFocus(root, () => renderDashboard(root));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -594,9 +594,9 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
     el.onclick = () => switchTab(el.dataset.nav);
   });
   const impTop = root.querySelector("#dash-import-csv-top");
-  if (impTop) impTop.onclick = () => openCsvImportModal(data.accounts, () => renderDashboard(root));
+  if (impTop) impTop.onclick = () => openCsvImportModal(data.accounts, () => withPreservedFocus(root, () => renderDashboard(root)));
   const impBan = root.querySelector("#dash-import-btn");
-  if (impBan) impBan.onclick = () => openCsvImportModal(data.accounts, () => renderDashboard(root));
+  if (impBan) impBan.onclick = () => openCsvImportModal(data.accounts, () => withPreservedFocus(root, () => renderDashboard(root)));
 
   const editNameBtn = root.querySelector("#dash-edit-name-btn");
   const titleWrap = root.querySelector("#dash-title-wrap");
@@ -611,7 +611,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
         </form>
       `;
       const inp = titleWrap.querySelector("#dash-name-input");
-      inp?.focus();
+      inp?.focus({ preventScroll: true });
       inp?.select();
       const cancelEdit = () => renderDashboard(root, { reuseData: true });
       titleWrap.querySelector("#dash-name-cancel").onclick = cancelEdit;
@@ -656,7 +656,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
   });
 
   root.querySelectorAll("tr[data-symbol]").forEach((tr) => {
-    tr.onclick = () => openPositionModal(tr.dataset.symbol, () => renderDashboard(root));
+    tr.onclick = () => openPositionModal(tr.dataset.symbol, () => withPreservedFocus(root, () => renderDashboard(root)));
   });
 
   root.querySelectorAll("tr[data-sleeve-nav]").forEach((tr) => {
@@ -734,7 +734,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
     try {
       await apiFetch("/api/settings", { method: "PUT", body: { margin_rate_annual: aprInp.value } });
       showToast("Updated margin APR setting.", "success");
-      if (isCurrent()) await renderDashboard(root);
+      if (isCurrent()) await withPreservedFocus(root, () => renderDashboard(root));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -767,7 +767,7 @@ export async function renderDashboard(root, { reuseData = false } = {}) {
       try {
         await apiFetch("/api/settings", { method: "PUT", body: { margin_rate_annual: "" } });
         showToast("Reset margin APR to auto-estimate.", "info");
-        if (isCurrent()) await renderDashboard(root);
+        if (isCurrent()) await withPreservedFocus(root, () => renderDashboard(root));
       } catch (err) {
         showToast(err.message, "error");
       }

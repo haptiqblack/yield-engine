@@ -214,7 +214,7 @@ export async function renderMonthClose(root, { reuseData = false } = {}) {
 
   const reloadMc = async () => {
     try {
-      await renderMonthClose(root);
+      await withPreservedFocus(root, () => renderMonthClose(root));
     } catch (err) {
       showToast(err.message, "error");
     }

@@ -19,7 +19,7 @@ from typing import Any
 
 import config
 import db
-from services import analytics, auth, backups, calculator, csv_importer, market_data, scheduler, simplefin
+from services import analytics, auth, backups, calculator, csv_importer, experimental, market_data, scheduler, simplefin
 from services.parser import compute_fingerprint, normalize_symbol, parse_float
 
 mimetypes.add_type("application/javascript", ".js")
@@ -403,9 +403,38 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             if path == "/api/reports/news":
                 sym = (q.get("symbol") or "").strip().upper()
-                if not sym:
+                mode = (q.get("mode") or "ticker").strip().lower()
+                force_refresh = q.get("refresh") in ("1", "true", "yes")
+                acct_id = q.get("account_id")
+                top_syms: list[str] = []
+                if mode == "portfolio":
+                    with db.get_conn() as conn:
+                        _, sel_ids = analytics._resolve_account_filter(conn, acct_id)
+                        if sel_ids:
+                            ph = ",".join("?" * len(sel_ids))
+                            rows = conn.execute(
+                                f"""
+                                SELECT symbol, SUM(market_value) AS mv
+                                FROM positions
+                                WHERE account_id IN ({ph}) AND shares > 0
+                                GROUP BY symbol
+                                ORDER BY mv DESC
+                                LIMIT 5
+                                """,
+                                sel_ids,
+                            ).fetchall()
+                            top_syms = [str(r["symbol"]).upper() for r in rows if r["symbol"]]
+                elif not sym:
                     raise ValueError("symbol is required")
-                self._send_json({"symbol": sym, "items": market_data.fetch_symbol_news(sym)})
+                self._send_json(
+                    market_data.fetch_symbol_news(
+                        sym,
+                        limit=14,
+                        mode=mode,
+                        force_refresh=force_refresh,
+                        portfolio_symbols=top_syms or None,
+                    )
+                )
                 return
 
             if path == "/api/reports/income-estimator":
@@ -417,8 +446,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(market_data.estimate_dividend_income(sym, mode=mode, value=val))
                 return
 
+            if path == "/api/reports/volatility":
+                self._send_json(market_data.fetch_volatility_indices())
+                return
+
+            if path == "/api/market/search":
+                q_str = (q.get("q") or "").strip()
+                self._send_json({"query": q_str, "items": market_data.search_symbols(q_str, limit=8)})
+                return
+
             if path == "/api/calculator":
                 self._send_json(calculator.get_calculator_payload(q.get("account_id")))
+                return
+
+            if path == "/api/experimental/performance":
+                self._send_json(
+                    experimental.get_performance(
+                        account_id=q.get("account_id"),
+                        range_key=q.get("range") or "1y",
+                        benchmark=q.get("benchmark") or "SPY",
+                    )
+                )
+                return
+
+            if path == "/api/experimental/forecast":
+                self._send_json(experimental.get_forecast_baseline(q.get("account_id")))
+                return
+
+            if path == "/api/experimental/rebalancer":
+                self._send_json(experimental.get_rebalancer(q.get("account_id")))
+                return
+
+            if path == "/api/experimental/diversification":
+                self._send_json(experimental.get_diversification(q.get("account_id")))
+                return
+
+            if path == "/api/experimental/dividend-quality":
+                self._send_json(experimental.get_dividend_quality(q.get("account_id")))
                 return
 
             if path.startswith("/api/export/"):
@@ -781,6 +845,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, **calculator.get_calculator_payload(body.get("account_id"))})
                 return
 
+            if path == "/api/experimental/refresh-meta":
+                self._send_json(experimental.refresh_benchmark_cache())
+                return
+
+            if path == "/api/connections/market-providers/test":
+                if not self._require_admin():
+                    return
+                prov = str(body.get("provider") or "").strip().lower()
+                raw_key = body.get("api_key")
+                res = market_data.test_api_provider_key(
+                    prov,
+                    key_override=str(raw_key) if raw_key is not None else None,
+                )
+                self._send_json(res)
+                return
+
             self._send_json({"error": f"Unknown endpoint {path}"}, status=404)
         except KeyError as exc:
             self._send_json({"error": str(exc)}, status=404)
@@ -1111,6 +1191,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "connections": analytics.get_connections()})
                 return
 
+            if path == "/api/connections/market-providers":
+                t_key = body["tiingo_api_key"] if "tiingo_api_key" in body else None
+                f_key = body["finnhub_api_key"] if "finnhub_api_key" in body else None
+                status = market_data.save_api_provider_keys(
+                    tiingo_key=str(t_key) if t_key is not None else None,
+                    finnhub_key=str(f_key) if f_key is not None else None,
+                )
+                changed: list[str] = []
+                if "tiingo_api_key" in body:
+                    changed.append("Tiingo " + ("saved" if status["tiingo"]["connected"] else "cleared"))
+                if "finnhub_api_key" in body:
+                    changed.append("Finnhub " + ("saved" if status["finnhub"]["connected"] else "cleared"))
+                if changed:
+                    db.log_sync_event("market_data", "info", f"Updated API keys: {', '.join(changed)}")
+                self._send_json({"ok": True, "market_providers": status})
+                return
+
             if path == "/api/backups/settings":
                 res = backups.update_backup_settings(
                     enabled=body.get("enabled"),
@@ -1130,6 +1227,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/calculator/config":
                 calculator.save_calculator_config(body)
                 self._send_json({"ok": True, **calculator.get_calculator_payload(body.get("account_id"))})
+                return
+
+            if path == "/api/experimental/goals":
+                self._send_json(experimental.save_goals(body))
+                return
+
+            if path == "/api/experimental/rebalancer":
+                self._send_json(experimental.save_rebalance_targets(body))
                 return
 
             self._send_json({"error": f"Unknown endpoint {path}"}, status=404)

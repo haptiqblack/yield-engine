@@ -388,7 +388,7 @@ export async function renderCashFlow(root, { reuseData = false } = {}) {
 
   const reloadCf = async () => {
     try {
-      await renderCashFlow(root);
+      await withPreservedFocus(root, () => renderCashFlow(root));
     } catch (err) {
       showToast(err.message, "error");
     }

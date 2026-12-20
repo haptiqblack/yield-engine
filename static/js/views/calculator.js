@@ -588,7 +588,7 @@ async function saveConfigNow(root, { rerender = true } = {}) {
     });
     calcState.data = res;
     calcState.saveStatus = "Saved";
-    if (rerender && state.tab === "calculator") {
+    if (rerender && (state.tab === "allocator" || state.tab === "watchlist" || state.tab === "calculator")) {
       await renderCalculator(root, { reuseData: true });
     } else {
       setSaveStatus(root, "Saved");
@@ -620,7 +620,7 @@ async function refreshWatchlistMetrics(root, symbols = null, { silent = false } 
       const failNote = res.failed?.length ? ` (${res.failed.length} skipped)` : "";
       showToast(`Refreshed ${res.updated} ETF quotes & 52W metrics${failNote}.`, res.failed?.length ? "warn" : "success");
     }
-    if (state.tab === "calculator") {
+    if (state.tab === "allocator" || state.tab === "watchlist" || state.tab === "calculator") {
       await renderCalculator(root, { reuseData: true });
     }
   } catch (err) {
@@ -868,7 +868,7 @@ function openAddAssetModal(root, bucket) {
       body.querySelectorAll("[data-pick-sym]").forEach((btn) => {
         btn.onclick = () => {
           symInp.value = btn.dataset.pickSym;
-          wInp.focus();
+          wInp.focus({ preventScroll: true });
         };
       });
       body.querySelector("#aa-cancel").onclick = closeModal;
@@ -964,7 +964,14 @@ function openWatchlistModal(root, existingItem = null, defaultListKey = "dividen
         </div>
         <div class="form-field">
           <label>Ticker Symbol</label>
-          <input type="text" id="wl-sym" value="${escapeHtml(existingItem?.symbol || "")}" ${isEdit ? "readonly" : ""} placeholder="e.g. SCHG" maxlength="16" required />
+          ${
+            isEdit
+              ? `<input type="text" id="wl-sym" value="${escapeHtml(existingItem?.symbol || "")}" readonly maxlength="16" required />`
+              : `<div class="wl-sym-ac-wrap">
+                  <input type="text" id="wl-sym" value="" placeholder="e.g. SCHG" maxlength="16" autocomplete="off" spellcheck="false" required />
+                  <div id="wl-sym-suggest" class="wl-sym-suggest hidden" role="listbox" aria-label="Ticker suggestions"></div>
+                </div>`
+          }
         </div>
         <div class="form-field full">
           <label>Fund Name</label>
@@ -993,6 +1000,94 @@ function openWatchlistModal(root, existingItem = null, defaultListKey = "dividen
     `,
     (body) => {
       body.querySelector("#wl-cancel").onclick = closeModal;
+
+      if (!isEdit) {
+        const symInp = body.querySelector("#wl-sym");
+        const nameInp = body.querySelector("#wl-name");
+        const catSel = body.querySelector("#wl-cat");
+        const sugEl = body.querySelector("#wl-sym-suggest");
+        let acTimer = null;
+        let lastAutoName = "";
+        let acSeq = 0;
+
+        const hideSug = () => {
+          sugEl?.classList.add("hidden");
+        };
+
+        const pickItem = (it) => {
+          symInp.value = it.symbol;
+          if (!nameInp.value.trim() || nameInp.value.trim() === lastAutoName) {
+            nameInp.value = it.name || it.symbol;
+            lastAutoName = nameInp.value;
+          }
+          hideSug();
+          catSel?.focus({ preventScroll: true });
+        };
+
+        symInp?.addEventListener("input", () => {
+          const qVal = symInp.value.trim();
+          clearTimeout(acTimer);
+          if (qVal.length < 1) {
+            hideSug();
+            if (sugEl) sugEl.innerHTML = "";
+            return;
+          }
+          const mySeq = ++acSeq;
+          acTimer = setTimeout(async () => {
+            try {
+              const res = await apiFetch(`/api/market/search?q=${encodeURIComponent(qVal)}`);
+              if (mySeq !== acSeq || !sugEl || !sugEl.isConnected) return;
+              const items = Array.isArray(res?.items) ? res.items : [];
+              if (!items.length) {
+                hideSug();
+                return;
+              }
+              sugEl.innerHTML = items
+                .map((it, idx) => {
+                  const srcLbl = it.source === "finnhub" ? "Finnhub" : "Yahoo";
+                  const srcCls = it.source === "finnhub" ? "is-finnhub" : "";
+                  const metaParts = [it.type, it.exchange].filter(Boolean).join(" · ");
+                  return `
+                    <button type="button" class="wl-sym-opt" data-ac-idx="${idx}" role="option">
+                      <span class="wl-sym-opt-main">
+                        <strong>${escapeHtml(it.symbol)}</strong>
+                        <span class="muted">${escapeHtml(it.name || it.symbol)}</span>
+                      </span>
+                      <span class="wl-sym-opt-meta">
+                        ${metaParts ? `<span class="dim">${escapeHtml(metaParts)}</span>` : ""}
+                        <span class="rb-news-src ${srcCls}">${srcLbl}</span>
+                      </span>
+                    </button>
+                  `;
+                })
+                .join("");
+              sugEl.classList.remove("hidden");
+              sugEl.querySelectorAll(".wl-sym-opt").forEach((btn) => {
+                btn.addEventListener("mousedown", (ev) => {
+                  ev.preventDefault();
+                  const chosen = items[Number(btn.dataset.acIdx)];
+                  if (chosen) pickItem(chosen);
+                });
+              });
+            } catch {
+              hideSug();
+            }
+          }, 220);
+        });
+
+        symInp?.addEventListener("keydown", (ev) => {
+          if (ev.key === "Escape" && sugEl && !sugEl.classList.contains("hidden")) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            hideSug();
+          }
+        });
+
+        body.addEventListener("click", (ev) => {
+          if (!ev.target.closest?.(".wl-sym-ac-wrap")) hideSug();
+        });
+      }
+
       body.querySelector("#calc-wl-form").onsubmit = async (e) => {
         e.preventDefault();
         const grp = body.querySelector("#wl-group").value;
@@ -1226,7 +1321,7 @@ function openManageTypesModal(root, initialTypeName = null) {
             draw();
             const next = shell.querySelector("#mt-sym-search");
             if (next) {
-              next.focus();
+              next.focus({ preventScroll: true });
               if (typeof pos === "number") next.setSelectionRange(pos, pos);
             }
           };
@@ -1311,11 +1406,17 @@ function fallbackCopy(text) {
   }
 }
 
-export async function renderCalculator(root, { reuseData = false } = {}) {
-  const { isCurrent } = beginViewRender("calculator");
+export async function renderCalculator(root, { reuseData = false, section = null } = {}) {
+  const activeSection = section === "watchlist" || section === "allocator"
+    ? section
+    : state.tab === "watchlist"
+    ? "watchlist"
+    : "allocator";
+  const isWatchlist = activeSection === "watchlist";
+  const { isCurrent } = beginViewRender(activeSection);
 
   if (!reuseData || !calcState.data) {
-    if (!calcState.data) {
+    if (!calcState.data && !root.querySelector(".page-header")) {
       root.innerHTML = `<div class="loading-state">Loading Paycheck Calculator…</div>`;
     }
     const qs = new URLSearchParams({ account_id: state.accountId || "all" });
@@ -1342,7 +1443,9 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
   if ((data.watchlist_cached_count || 0) === 0 && !calcState.autoRefreshedOnce && !calcState.refreshing) {
     calcState.autoRefreshedOnce = true;
     setTimeout(() => {
-      if (state.tab === "calculator") refreshWatchlistMetrics(root, null, { silent: true });
+      if (state.tab === "allocator" || state.tab === "watchlist" || state.tab === "calculator") {
+        refreshWatchlistMetrics(root, null, { silent: true });
+      }
     }, 60);
   }
 
@@ -1626,18 +1729,18 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
 
   const chkPct = summary.totalOrders > 0 ? (summary.checkedOrders / summary.totalOrders) * 100 : 0;
 
-  root.innerHTML = `
+  const allocatorHeaderHtml = `
     <div class="page-header">
       <div>
         <div class="page-title-row">
-          <h1 class="page-title">Calculator</h1>
+          <h1 class="page-title">Paycheck Allocator</h1>
           <span class="page-date-pill">
             ${IconClock({ size: 16 })}
-            ${data.watchlist_last_updated ? `Quotes ${escapeHtml(fmtRelativeTime(data.watchlist_last_updated))}` : "Click Refresh Quotes for 52W & sparklines"}
+            ${data.watchlist_last_updated ? `Quotes ${escapeHtml(fmtRelativeTime(data.watchlist_last_updated))}` : "Click Refresh Quotes for live prices"}
           </span>
           <span id="calc-save-status" class="muted" style="font-size:12px;">${escapeHtml(calcState.saveStatus)}</span>
         </div>
-        <p class="page-subtitle">Split your paycheck across custom asset buckets, track payday buys &amp; scan ETF dips</p>
+        <p class="page-subtitle">Split your paycheck across custom asset buckets &amp; track payday buys</p>
       </div>
       <div class="page-actions">
         <button type="button" class="btn btn-sm" id="calc-copy-btn">Copy Buy Plan</button>
@@ -1649,7 +1752,33 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
         </button>
       </div>
     </div>
+  `;
 
+  const watchlistHeaderHtml = `
+    <div class="page-header">
+      <div>
+        <div class="page-title-row">
+          <h1 class="page-title">ETF Watchlist</h1>
+          <span class="page-date-pill">
+            ${IconClock({ size: 16 })}
+            ${data.watchlist_last_updated ? `Quotes ${escapeHtml(fmtRelativeTime(data.watchlist_last_updated))}` : "Click Refresh Quotes for 52W & sparklines"}
+          </span>
+          <span id="calc-save-status" class="muted" style="font-size:12px;">${escapeHtml(calcState.saveStatus)}</span>
+        </div>
+        <p class="page-subtitle">Scan 52-week drawdowns, sparklines &amp; 1-click add ETFs to your Paycheck Allocator</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn btn-sm" id="calc-manage-types-btn">Manage Types</button>
+        <button type="button" class="btn btn-sm" id="calc-add-wl-btn">+ Add ETF</button>
+        <button type="button" class="btn btn-sm btn-primary" id="calc-refresh-btn" ${calcState.refreshing ? "disabled" : ""}>
+          ${IconArrowsClockwise({ size: 16, className: `icon-sync ${calcState.refreshing ? "spin" : ""}` })}
+          <span>Refresh Quotes</span>
+        </button>
+      </div>
+    </div>
+  `;
+
+  const allocatorBodyHtml = `
     <section class="summary-card calc-hero">
       <div class="calc-hero-top">
         <div class="calc-paycheck-box">
@@ -1716,12 +1845,14 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
     <div class="calc-buckets-grid">
       ${bucketCardsHtml}
     </div>
+  `;
 
+  const watchlistBodyHtml = `
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">ETF Watchlist</h2>
-          <p class="page-subtitle" style="margin-top:2px;">Live prices, 52-week drawdown, sparklines &amp; 1-click add from your watchlist</p>
+          <h2 class="card-title">Watchlist Scanner</h2>
+          <p class="page-subtitle" style="margin-top:2px;">Live prices, 52-week drawdown, sparklines &amp; 1-click add to your allocator</p>
         </div>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <div class="segmented" id="calc-wl-tabs">
@@ -1729,8 +1860,6 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
             <button type="button" data-wl-tab="growth" class="${calcState.watchlistTab === "growth" ? "active" : ""}">Growth (${wlGro.length})</button>
             <button type="button" data-wl-tab="all" class="${calcState.watchlistTab === "all" ? "active" : ""}">All (${wlDiv.length + wlGro.length})</button>
           </div>
-          <button type="button" class="btn btn-sm" id="calc-manage-types-btn">Manage Types</button>
-          <button type="button" class="btn btn-sm btn-primary" id="calc-add-wl-btn">+ Add ETF</button>
         </div>
       </div>
 
@@ -1808,6 +1937,10 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
       </div>
     </section>
   `;
+
+  root.innerHTML = isWatchlist
+    ? `${watchlistHeaderHtml}${watchlistBodyHtml}`
+    : `${allocatorHeaderHtml}${allocatorBodyHtml}`;
 
   // Bind Paycheck Input (live DOM recalculation without losing focus)
   const paycheckInp = root.querySelector("#calc-paycheck-input");
@@ -1954,8 +2087,8 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
     };
   });
 
-  // Pending focus from "+ Add" watchlist action
-  if (calcState.pendingFocusKey) {
+  // Pending focus from "+ Add" watchlist action (only on allocator view)
+  if (!isWatchlist && calcState.pendingFocusKey) {
     const key = calcState.pendingFocusKey;
     calcState.pendingFocusKey = null;
     const targetInp = root.querySelector(`[data-asset-weight="${CSS.escape(key)}"]`);
@@ -2047,7 +2180,7 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
     btn.onclick = () => openManageTypesModal(root, btn.dataset.openTypes);
   });
   root.querySelectorAll("[data-open-pos]").forEach((btn) => {
-    btn.onclick = () => openPositionModal(btn.dataset.openPos, () => renderCalculator(root, { reuseData: false }));
+    btn.onclick = () => openPositionModal(btn.dataset.openPos, () => withPreservedFocus(root, () => renderCalculator(root, { reuseData: false })));
   });
 
   // Header actions
@@ -2094,7 +2227,7 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
   root.querySelectorAll("#calc-wl-tabs button").forEach((btn) => {
     btn.onclick = () => {
       calcState.watchlistTab = btn.dataset.wlTab;
-      renderCalculator(root, { reuseData: true });
+      withPreservedFocus(root, () => renderCalculator(root, { reuseData: true }));
     };
   });
   if (closeWlCatMenuCleanup) {
@@ -2211,7 +2344,7 @@ export async function renderCalculator(root, { reuseData = false } = {}) {
         const initialW = matching.assets.length === 0 ? 100 : 5;
         matching.assets.push({ symbol: sym, weight_pct: initialW, locked: false });
         rebalanceBucketAssets(matching, sym, initialW);
-        calcState.pendingFocusKey = `${matching.id}:${sym}`;
+        if (!isWatchlist) calcState.pendingFocusKey = `${matching.id}:${sym}`;
         await saveConfigNow(root, { rerender: true });
         showToast(`Added ${sym} (${formatWeightInputVal(matching.assets.find((x) => x.symbol === sym)?.weight_pct ?? initialW)}%) to ${matching.name}.`, "success");
       } else {

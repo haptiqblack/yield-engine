@@ -148,11 +148,21 @@ export function syncNavLenses({ immediate = false } = {}) {
     positionLensOverItem(mainNav, ".nav-tab.active", { immediate });
     if (!immediate && mainNav.scrollWidth > mainNav.clientWidth + 1) {
       const active = mainNav.querySelector(".nav-tab.active");
-      active?.scrollIntoView?.({
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-        inline: "nearest",
-        block: "nearest",
-      });
+      if (active) {
+        const navLeft = mainNav.scrollLeft;
+        const navRight = navLeft + mainNav.clientWidth;
+        const itemLeft = active.offsetLeft;
+        const itemRight = itemLeft + active.offsetWidth;
+        let nextLeft = navLeft;
+        if (itemLeft < navLeft + 8) nextLeft = Math.max(0, itemLeft - 8);
+        else if (itemRight > navRight - 8) nextLeft = itemRight - mainNav.clientWidth + 8;
+        if (nextLeft !== navLeft) {
+          mainNav.scrollTo({
+            left: nextLeft,
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+          });
+        }
+      }
     }
   }
   const mobileNav = document.getElementById("mobile-nav");
@@ -184,7 +194,9 @@ function enhanceSegmentedAndSliders(root = document) {
 
 export function enhanceLiquidGlass(root = document) {
   enhanceSegmentedAndSliders(root);
-  syncNavLenses();
+  if (root === document || root?.id === "view-root") {
+    syncNavLenses();
+  }
 }
 
 function initGlassPointer() {

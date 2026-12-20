@@ -205,7 +205,7 @@ export async function renderTransactions(root, { reuseData = false } = {}) {
 
   const reloadTx = async () => {
     try {
-      await renderTransactions(root);
+      await withPreservedFocus(root, () => renderTransactions(root));
     } catch (err) {
       showToast(err.message, "error");
     }

@@ -10,6 +10,7 @@ import {
   openSyncHistoryModal,
   renderCurrentTab,
   switchTab,
+  syncBodyScrollLock,
 } from "./app.js";
 import {
   IconArrowsClockwise,
@@ -33,16 +34,30 @@ import {
 } from "./icons.js";
 
 const VIEWS = [
-  { id: "dashboard", label: "Dashboard", hint: "Portfolio summary & margin carry", keywords: "home overview portfolio equity", icon: IconSquaresFour },
-  { id: "positions", label: "Positions", hint: "Holdings, cost basis & yield", keywords: "holdings stocks etfs", icon: IconStack },
-  { id: "transactions", label: "Transactions", hint: "Buys, sells, interest & fees", keywords: "trades activity orders", icon: IconArrowsLeftRight },
-  { id: "cashflow", label: "Cash Flow", hint: "Income vs. outflows & debt move", keywords: "spending net flow", icon: IconChartLineUp },
-  { id: "dividends", label: "Dividends", hint: "Payouts, calendar & tax carry", keywords: "yield distributions drip", icon: IconCalendarBlank },
-  { id: "monthclose", label: "Month Close", hint: "Monthly equity reconciliation", keywords: "reconcile checkpoint", icon: IconPulse },
-  { id: "ledger", label: "Ledger", hint: "Full monthly transaction audit", keywords: "audit accounting", icon: IconBookOpenText },
-  { id: "reports", label: "Reports", hint: "Custom visual board", keywords: "charts widgets analytics", icon: IconChartBar },
-  { id: "calculator", label: "Calculator", hint: "Paycheck & income planner", keywords: "allocator income simulator", icon: IconCalculator },
-  { id: "connections", label: "Connections", hint: "SimpleFIN sync, backups & lock", keywords: "settings auth backup sync", icon: IconPlugsConnected },
+  // Overview
+  { id: "dashboard", label: "Dashboard", hint: "Overview · Balance sheet, margin carry & sleeves", keywords: "overview home summary portfolio equity", icon: IconSquaresFour },
+  { id: "reports", label: "Reports Board", hint: "Overview · Custom drag-and-drop visual board", keywords: "overview charts widgets analytics", icon: IconChartBar },
+  { id: "performance", label: "Performance & Risk", lab: true, hint: "Overview · TWR, XIRR, benchmarks, Beta, Sharpe & drawdown", keywords: "overview lab snowball alpha sortino volatility heatmap", icon: IconPulse },
+  // Portfolio
+  { id: "positions", label: "Positions", hint: "Portfolio · Holdings, cost basis, House Money % & DRIP", keywords: "portfolio holdings stocks etfs", icon: IconStack },
+  { id: "diversification", label: "Diversification & X-Ray", lab: true, hint: "Portfolio · Sectors, fees, look-through & ETF overlap", keywords: "portfolio lab snowball xray hhi expense ratio", icon: IconChartBar },
+  { id: "rebalancer", label: "Rebalancer", lab: true, hint: "Portfolio · Target weights, drift bars & orders", keywords: "portfolio lab snowball rebalance drift topup", icon: IconArrowsLeftRight },
+  // Income
+  { id: "dividends", label: "Dividends", hint: "Income · Monthly progress, projections & by-symbol log", keywords: "income yield distributions drip", icon: IconCalendarBlank },
+  { id: "calendar", label: "Calendar", hint: "Income · Scheduled & received payout calendar", keywords: "income dividend ex-date pay-date month", icon: IconCalendarBlank },
+  { id: "tax", label: "Tax & Form 4952", hint: "Income · After-tax carry, brackets, MDIV & tax tags", keywords: "income tax 4952 mdiv roc qualified ordinary treasury", icon: IconBookOpenText },
+  { id: "quality", label: "Quality & YoY", lab: true, hint: "Income · YoY monthly chart, DPS trend & health score", keywords: "income lab snowball safety consistency volatility", icon: IconChartLineUp },
+  // Accounting
+  { id: "cashflow", label: "Cash Flow", hint: "Accounting · Operating flow & margin velocity", keywords: "accounting spending net flow debt", icon: IconChartLineUp },
+  { id: "monthclose", label: "Month Close", hint: "Accounting · Monthly equity bridge & checkpoints", keywords: "accounting reconcile waterfall statement", icon: IconPulse },
+  { id: "transactions", label: "Transactions", hint: "Accounting · Buys, sells, interest, fees & CSV import", keywords: "accounting trades activity orders", icon: IconArrowsLeftRight },
+  { id: "ledger", label: "Ledger", hint: "Accounting · Collapsible monthly reconciliation log", keywords: "accounting audit tags", icon: IconBookOpenText },
+  // Plan
+  { id: "allocator", label: "Paycheck Allocator", hint: "Plan · Bucket splits & payday buy checklist", keywords: "plan calculator paycheck orders", icon: IconCalculator },
+  { id: "watchlist", label: "Watchlist", hint: "Plan · 52-week dip scanner & ETF watchlist", keywords: "plan scanner sparklines etfs", icon: IconMagnifyingGlass },
+  { id: "forecast", label: "Forecast & Goals", lab: true, hint: "Plan · 1–40Y DRIP compounding & FIRE goal tracker", keywords: "plan lab snowball fire retirement passive income", icon: IconChartLineUp },
+  // Settings
+  { id: "connections", label: "Settings & Connections", hint: "SimpleFIN sync, backups & access lock", keywords: "settings auth backup sync", icon: IconPlugsConnected },
 ];
 
 const QUICK_ACTIONS = [
@@ -130,8 +145,13 @@ function mountPaletteShell() {
       </div>
     `;
     overlayEl.dataset.mounted = "1";
+    let backdropDown = false;
+    overlayEl.addEventListener("mousedown", (e) => {
+      backdropDown = e.target === overlayEl;
+    });
     overlayEl.addEventListener("click", (e) => {
-      if (e.target === overlayEl) closeCommandPalette();
+      if (e.target === overlayEl && backdropDown) closeCommandPalette();
+      backdropDown = false;
     });
     document.getElementById("cmd-palette-close")?.addEventListener("click", closeCommandPalette);
   }
@@ -156,6 +176,7 @@ function filterItems(qRaw) {
     kind: "view",
     id: v.id,
     label: v.label,
+    lab: Boolean(v.lab),
     hint: v.hint,
     iconHtml: v.icon({ size: 16 }),
     run: () => switchTab(v.id),
@@ -239,7 +260,7 @@ function renderResults() {
             <button type="button" class="cmd-item ${isAct ? "is-active" : ""}" data-cmd-idx="${idx}" role="option" aria-selected="${isAct ? "true" : "false"}">
               <span class="cmd-item-icon">${item.iconHtml}</span>
               <span class="cmd-item-text">
-                <span class="cmd-item-title">${escapeHtml(item.label)}</span>
+                <span class="cmd-item-title">${escapeHtml(item.label)}${item.lab ? ` <span class="subnav-lab-pill">LAB</span>` : ""}</span>
                 <span class="cmd-item-hint">${escapeHtml(item.hint)}</span>
               </span>
               ${item.metaHtml ? `<span class="cmd-item-meta">${item.metaHtml}</span>` : ""}
@@ -280,8 +301,14 @@ function updateActiveHighlight({ scrollIntoView = true } = {}) {
     const active = idx === activeIdx;
     n.classList.toggle("is-active", active);
     n.setAttribute("aria-selected", active ? "true" : "false");
-    if (active && scrollIntoView) {
-      n.scrollIntoView({ block: "nearest" });
+    if (active && scrollIntoView && listEl) {
+      const elTop = n.offsetTop;
+      const elBottom = elTop + n.offsetHeight;
+      if (elTop < listEl.scrollTop) {
+        listEl.scrollTop = Math.max(0, elTop - 8);
+      } else if (elBottom > listEl.scrollTop + listEl.clientHeight) {
+        listEl.scrollTop = elBottom - listEl.clientHeight + 8;
+      }
     }
   });
 }
@@ -325,9 +352,10 @@ export function openCommandPalette() {
   isOpen = true;
   overlayEl.classList.remove("hidden");
   renderResults();
+  overlayEl.classList.add("is-open");
+  syncBodyScrollLock();
   requestAnimationFrame(() => {
-    overlayEl.classList.add("is-open");
-    inputEl?.focus();
+    inputEl?.focus({ preventScroll: true });
   });
   ensurePositions().then(() => {
     if (isOpen) renderResults();
@@ -338,6 +366,7 @@ export function closeCommandPalette() {
   if (!overlayEl || !isOpen) return;
   isOpen = false;
   overlayEl.classList.remove("is-open");
+  syncBodyScrollLock();
   setTimeout(() => {
     if (!isOpen) overlayEl.classList.add("hidden");
   }, 160);

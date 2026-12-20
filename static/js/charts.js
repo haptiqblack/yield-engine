@@ -1197,7 +1197,7 @@ export function renderReportsPriceMAChart(container, data, opts, fmtMoney) {
     if (opts.show50) addSeriesVals(data.filtered_sma50);
     if (opts.show100) addSeriesVals(data.filtered_sma100);
     if (opts.show200) addSeriesVals(data.filtered_sma200);
-    if (data.avg_cost) vals.push(Number(data.avg_cost));
+    if (opts.showAvgCost !== false && data.avg_cost) vals.push(Number(data.avg_cost));
 
     const minV = Math.min(...vals);
     const maxV = Math.max(...vals);
@@ -1226,7 +1226,7 @@ export function renderReportsPriceMAChart(container, data, opts, fmtMoney) {
       return { x, y, d };
     });
 
-    if (data.avg_cost) {
+    if (opts.showAvgCost !== false && data.avg_cost) {
       const yAvg = yAt(Number(data.avg_cost));
       if (yAvg >= pad.top && yAvg <= pad.top + ch) {
         svg.appendChild(svgEl("line", {
@@ -1270,48 +1270,54 @@ export function renderReportsPriceMAChart(container, data, opts, fmtMoney) {
       return pts[pts.length - 1]?.x ?? null;
     };
 
-    (data.filtered_ex_divs || []).forEach((ev) => {
-      const x = lookupNearestX(ev.date);
-      if (x === null) return;
-      const tick = svgEl("line", {
-        x1: x, y1: pad.top + ch - 7, x2: x, y2: pad.top + ch,
-        stroke: "#34c77b", "stroke-width": 1.6, cursor: "pointer",
+    if (opts.showExDiv !== false) {
+      (data.filtered_ex_divs || []).forEach((ev) => {
+        const x = lookupNearestX(ev.date);
+        if (x === null) return;
+        const tick = svgEl("line", {
+          x1: x, y1: pad.top + ch - 7, x2: x, y2: pad.top + ch,
+          stroke: "#34c77b", "stroke-width": 1.6, cursor: "pointer",
+        });
+        bindChartTooltip(tick, () => `
+          <div><strong>Ex-dividend</strong> (${fmtTooltipDate(ev.date)})</div>
+          <div>Amount: <span class="pos">${fmtMoney(ev.amount, { decimals: 4 })}/sh</span></div>
+        `);
+        svg.appendChild(tick);
       });
-      bindChartTooltip(tick, () => `
-        <div><strong>Ex-dividend</strong> (${fmtTooltipDate(ev.date)})</div>
-        <div>Amount: <span class="pos">${fmtMoney(ev.amount, { decimals: 4 })}/sh</span></div>
-      `);
-      svg.appendChild(tick);
-    });
+    }
 
-    (data.filtered_paid || []).forEach((ev) => {
-      const x = lookupNearestX(ev.date);
-      if (x === null) return;
-      const tick = svgEl("line", {
-        x1: x, y1: pad.top + ch - 11, x2: x, y2: pad.top + ch - 3,
-        stroke: "#8ddcdc", "stroke-width": 1.6, cursor: "pointer",
+    if (opts.showPaid !== false) {
+      (data.filtered_paid || []).forEach((ev) => {
+        const x = lookupNearestX(ev.date);
+        if (x === null) return;
+        const tick = svgEl("line", {
+          x1: x, y1: pad.top + ch - 11, x2: x, y2: pad.top + ch - 3,
+          stroke: "#8ddcdc", "stroke-width": 1.6, cursor: "pointer",
+        });
+        bindChartTooltip(tick, () => `
+          <div><strong>Paid to you</strong> (${fmtTooltipDate(ev.date)})</div>
+          <div>Received: <strong>${fmtMoney(ev.amount)}</strong></div>
+        `);
+        svg.appendChild(tick);
       });
-      bindChartTooltip(tick, () => `
-        <div><strong>Paid to you</strong> (${fmtTooltipDate(ev.date)})</div>
-        <div>Received: <strong>${fmtMoney(ev.amount)}</strong></div>
-      `);
-      svg.appendChild(tick);
-    });
+    }
 
     // Open white-ring buy markers on the price line
-    (data.filtered_buys || []).forEach((b) => {
-      const ref = dateIndex.get(b.date);
-      if (!ref) return;
-      const dot = svgEl("circle", {
-        cx: ref.x, cy: ref.y, r: 4,
-        fill: "#0d1422", stroke: "#f8fafc", "stroke-width": 1.8, cursor: "pointer",
+    if (opts.showBuys !== false) {
+      (data.filtered_buys || []).forEach((b) => {
+        const ref = dateIndex.get(b.date);
+        if (!ref) return;
+        const dot = svgEl("circle", {
+          cx: ref.x, cy: ref.y, r: 4,
+          fill: "#0d1422", stroke: "#f8fafc", "stroke-width": 1.8, cursor: "pointer",
+        });
+        bindChartTooltip(dot, () => `
+          <div><strong>${b.type}</strong> (${fmtTooltipDate(b.date)})</div>
+          <div>Shares: ${b.shares} ${b.price ? `@ ${fmtMoney(b.price)}` : ""}</div>
+        `);
+        svg.appendChild(dot);
       });
-      bindChartTooltip(dot, () => `
-        <div><strong>${b.type}</strong> (${fmtTooltipDate(b.date)})</div>
-        <div>Shares: ${b.shares} ${b.price ? `@ ${fmtMoney(b.price)}` : ""}</div>
-      `);
-      svg.appendChild(dot);
-    });
+    }
 
     const labelSet = pickSparseIndices(pts.map((p) => p.x), 72);
     pts.forEach((p, idx) => {
@@ -1331,6 +1337,139 @@ export function renderReportsPriceMAChart(container, data, opts, fmtMoney) {
         <div>Close: <strong>${fmtMoney(p.d.close)}</strong></div>
         ${data.avg_cost ? `<div>Your avg cost: ${fmtMoney(data.avg_cost)}</div>` : ""}
       `);
+      svg.appendChild(hit);
+    });
+
+    container.appendChild(svg);
+  });
+}
+
+export function renderReportsVolatilityChart(container, indexData) {
+  mountResponsiveSvg(container, (W, H) => {
+    container.innerHTML = "";
+    const closes = indexData?.daily_closes || [];
+    if (closes.length === 0) {
+      container.innerHTML = `<div class="empty-state" style="padding:20px;">No history available for ${indexData?.label || "index"}.</div>`;
+      return;
+    }
+
+    const cheap = Number(indexData.cheap_threshold || 15);
+    const expensive = Number(indexData.expensive_threshold || 22);
+    const vals = closes.map((d) => Number(d.close));
+    vals.push(cheap, expensive);
+
+    const minV = Math.max(0, Math.min(...vals) * 0.9);
+    const maxV = Math.max(...vals) * 1.06;
+    const scale = computeNiceScale(minV, maxV, { targetIntervals: 4, allowNonZeroMin: true });
+    const numTickFmt = (v) => (Number.isInteger(v) ? String(v) : Number(v).toFixed(0));
+
+    const pad = { top: 10, right: 12, bottom: 24, left: calcLeftPad(scale.ticks, numTickFmt) };
+    const cw = W - pad.left - pad.right;
+    const ch = H - pad.top - pad.bottom;
+    const span = scale.max - scale.min || 1;
+    const yAt = (v) => Math.max(pad.top, Math.min(pad.top + ch, pad.top + ((scale.max - v) / span) * ch));
+
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+    const defs = svgEl("defs");
+    const lineColor = indexData.key === "vxn" ? "#a59ad1" : "#8ddcdc";
+    const gradId = `rb-vol-grad-${indexData.key || "idx"}`;
+    const grad = svgEl("linearGradient", { id: gradId, x1: "0", y1: "0", x2: "0", y2: "1" });
+    grad.appendChild(svgEl("stop", { offset: "0%", "stop-color": lineColor, "stop-opacity": "0.24" }));
+    grad.appendChild(svgEl("stop", { offset: "100%", "stop-color": lineColor, "stop-opacity": "0.02" }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    // Cheap zone (below cheap threshold) & Expensive zone (above expensive threshold)
+    const yCheap = yAt(cheap);
+    const yExp = yAt(expensive);
+    const yBottom = pad.top + ch;
+
+    if (yBottom > yCheap) {
+      svg.appendChild(svgEl("rect", {
+        x: pad.left, y: yCheap, width: cw, height: Math.max(0, yBottom - yCheap),
+        fill: "rgba(52, 199, 123, 0.09)",
+      }));
+      svg.appendChild(svgEl("rect", {
+        x: pad.left, y: yBottom - 2, width: cw, height: 2,
+        fill: "rgba(52, 199, 123, 0.65)",
+      }));
+    }
+    if (yExp > pad.top) {
+      svg.appendChild(svgEl("rect", {
+        x: pad.left, y: pad.top, width: cw, height: Math.max(0, yExp - pad.top),
+        fill: "rgba(226, 169, 59, 0.10)",
+      }));
+      svg.appendChild(svgEl("rect", {
+        x: pad.left, y: pad.top, width: cw, height: 2,
+        fill: "rgba(226, 169, 59, 0.72)",
+      }));
+    }
+
+    drawYAxisGrid(svg, { pad, W, ch, scale, tickFmt: numTickFmt });
+
+    // Threshold dashed guide lines
+    svg.appendChild(svgEl("line", {
+      x1: pad.left, y1: yCheap, x2: W - pad.right, y2: yCheap,
+      stroke: "#34c77b", "stroke-width": 1, "stroke-dasharray": "4,3", opacity: 0.7,
+    }));
+    svg.appendChild(svgEl("line", {
+      x1: pad.left, y1: yExp, x2: W - pad.right, y2: yExp,
+      stroke: "#e2a93b", "stroke-width": 1, "stroke-dasharray": "4,3", opacity: 0.75,
+    }));
+
+    const pts = closes.map((d, idx) => ({
+      x: closes.length === 1 ? pad.left + cw / 2 : pad.left + (idx / (closes.length - 1)) * cw,
+      y: yAt(Number(d.close)),
+      d,
+    }));
+
+    if (pts.length > 1) {
+      const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+      const areaD = `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${yBottom.toFixed(1)} L ${pts[0].x.toFixed(1)} ${yBottom.toFixed(1)} Z`;
+      svg.appendChild(svgEl("path", { d: areaD, fill: `url(#${gradId})` }));
+      svg.appendChild(svgEl("path", { d: lineD, fill: "none", stroke: lineColor, "stroke-width": 1.85 }));
+    }
+
+    const lastPt = pts[pts.length - 1];
+    if (lastPt) {
+      const dotColor =
+        lastPt.d.close < cheap ? "#34c77b" : lastPt.d.close >= expensive ? "#e2a93b" : lineColor;
+      svg.appendChild(svgEl("circle", {
+        cx: lastPt.x, cy: lastPt.y, r: 3.6,
+        fill: dotColor, stroke: "#090a0b", "stroke-width": 1.5,
+      }));
+    }
+
+    const fmtMonYr = (iso) => {
+      const [yy, mm] = String(iso || "").split("-");
+      const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const mi = Math.max(0, Math.min(11, Number(mm) - 1));
+      return `${names[mi] || ""} '${String(yy || "").slice(-2)}`;
+    };
+
+    const labelSet = pickSparseIndices(pts.map((p) => p.x), 74);
+    pts.forEach((p, idx) => {
+      if (labelSet.has(idx)) {
+        svg.appendChild(svgEl("text", {
+          x: p.x, y: H - 6, "text-anchor": idx === 0 ? "start" : idx === pts.length - 1 ? "end" : "middle",
+          fill: "#94a3b8", "font-size": 10,
+        }, fmtMonYr(p.d.date)));
+      }
+      const hitW = Math.max(4, cw / pts.length);
+      const hit = svgEl("rect", {
+        x: p.x - hitW / 2, y: pad.top, width: hitW, height: ch,
+        fill: "transparent", cursor: "crosshair",
+      });
+      bindChartTooltip(hit, () => {
+        const v = Number(p.d.close);
+        const regLbl = v < cheap ? "Cheap window" : v >= expensive ? "Elevated stretch" : "Normal";
+        const regCls = v < cheap ? "pos" : v >= expensive ? "warn-text" : "";
+        return `
+          <div><strong>${indexData.label}</strong> (${fmtTooltipDate(p.d.date)})</div>
+          <div>Close: <strong>${v.toFixed(2)}</strong></div>
+          <div>Regime: <span class="${regCls}">${regLbl}</span></div>
+        `;
+      });
       svg.appendChild(hit);
     });
 

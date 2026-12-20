@@ -9,10 +9,11 @@ import { renderMonthClose } from "./views/monthclose.js";
 import { renderLedger } from "./views/ledger.js";
 import { renderReports } from "./views/reports.js";
 import { renderCalculator } from "./views/calculator.js";
+import { renderExperimentalView } from "./views/experimental.js";
 import { renderConnections } from "./views/connections.js";
 import { hideTooltip } from "./charts.js";
 import { initCommandPalette } from "./command-palette.js";
-import { enhanceLiquidGlass, initLiquidGlass, syncNavLenses } from "./liquid-glass.js";
+import { enhanceLiquidGlass, initLiquidGlass, syncNavLenses, syncSegmentedLens } from "./liquid-glass.js";
 import {
   IconArrowsIn,
   IconArrowsOut,
@@ -22,10 +23,140 @@ import {
   IconLockSimpleOpen,
 } from "./icons.js";
 
+export const NAV_CATEGORIES = [
+  {
+    id: "overview",
+    label: "Overview",
+    defaultSub: "dashboard",
+    items: [
+      { id: "dashboard", label: "Dashboard", hint: "Balance sheet, margin carry & sleeves", keywords: "home summary portfolio equity" },
+      { id: "reports", label: "Reports Board", hint: "Custom drag-and-drop visual board", keywords: "charts widgets command board" },
+      { id: "performance", label: "Performance & Risk", lab: true, hint: "TWR, XIRR, benchmarks, Beta, Sharpe & drawdown", keywords: "lab snowball alpha sortino volatility heatmap" },
+    ],
+  },
+  {
+    id: "portfolio",
+    label: "Portfolio",
+    defaultSub: "positions",
+    items: [
+      { id: "positions", label: "Positions", hint: "Holdings, cost basis, House Money % & DRIP", keywords: "holdings stocks etfs" },
+      { id: "diversification", label: "Diversification & X-Ray", lab: true, hint: "Asset class, sector, fees, look-through & overlap", keywords: "lab snowball xray concentration hhi expense ratio" },
+      { id: "rebalancer", label: "Rebalancer", lab: true, hint: "Target weights, drift bars & trade orders", keywords: "lab snowball rebalance drift topup" },
+    ],
+  },
+  {
+    id: "income",
+    label: "Income",
+    defaultSub: "dividends",
+    items: [
+      { id: "dividends", label: "Dividends", hint: "Monthly progress, projections & by-symbol log", keywords: "yield distributions drip payout" },
+      { id: "calendar", label: "Calendar", hint: "Scheduled & received payout calendar", keywords: "ex-date pay-date month" },
+      { id: "tax", label: "Tax & Form 4952", hint: "After-tax carry, brackets, MDIV & tax tags", keywords: "4952 mdiv roc qualified ordinary treasury" },
+      { id: "quality", label: "Quality & YoY", lab: true, hint: "YoY monthly chart, DPS trend & health score", keywords: "lab snowball safety consistency volatility" },
+    ],
+  },
+  {
+    id: "accounting",
+    label: "Accounting",
+    defaultSub: "cashflow",
+    items: [
+      { id: "cashflow", label: "Cash Flow", hint: "Operating income, outflows & margin velocity", keywords: "spending net flow debt" },
+      { id: "monthclose", label: "Month Close", hint: "Equity change waterfall & checkpoints", keywords: "reconcile statement bridge" },
+      { id: "transactions", label: "Transactions", hint: "Buys, sells, interest, fees & CSV import", keywords: "trades activity orders" },
+      { id: "ledger", label: "Ledger", hint: "Collapsible monthly reconciliation log", keywords: "audit accounting tags" },
+    ],
+  },
+  {
+    id: "plan",
+    label: "Plan",
+    defaultSub: "allocator",
+    items: [
+      { id: "allocator", label: "Paycheck Allocator", hint: "Bucket splits & payday buy checklist", keywords: "calculator paycheck orders" },
+      { id: "watchlist", label: "Watchlist", hint: "52-week dip scanner & ETF watchlist", keywords: "scanner sparklines etfs" },
+      { id: "forecast", label: "Forecast & Goals", lab: true, hint: "1–40Y DRIP compounding & FIRE goal tracker", keywords: "lab snowball fire retirement passive income" },
+    ],
+  },
+];
+
+const NAV_CAT_MAP = new Map(NAV_CATEGORIES.map((c) => [c.id, c]));
+const SUBTAB_TO_CAT = new Map();
+for (const cat of NAV_CATEGORIES) {
+  for (const item of cat.items) {
+    SUBTAB_TO_CAT.set(item.id, cat.id);
+  }
+}
+
+const LEGACY_ALIASES = {
+  calculator: "allocator",
+  experimental: "performance",
+};
+
+const NAV_MEMORY_KEY = "ye_nav_memory_v1";
+const ACCT_MEMORY_KEY = "ye_account_id";
+
+function loadNavMemory() {
+  const fallback = {
+    lastCategory: "overview",
+    lastSubTab: Object.fromEntries(NAV_CATEGORIES.map((c) => [c.id, c.defaultSub])),
+  };
+  try {
+    const raw = localStorage.getItem(NAV_MEMORY_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const out = { ...fallback, lastSubTab: { ...fallback.lastSubTab } };
+    if (parsed?.lastCategory && NAV_CAT_MAP.has(parsed.lastCategory)) {
+      out.lastCategory = parsed.lastCategory;
+    }
+    if (parsed?.lastSubTab && typeof parsed.lastSubTab === "object") {
+      for (const cat of NAV_CATEGORIES) {
+        const val = parsed.lastSubTab[cat.id];
+        if (val && cat.items.some((it) => it.id === val)) {
+          out.lastSubTab[cat.id] = val;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return fallback;
+  }
+}
+
+const navMemory = loadNavMemory();
+
+function saveNavMemory() {
+  try {
+    localStorage.setItem(NAV_MEMORY_KEY, JSON.stringify(navMemory));
+  } catch { /* ignore */ }
+}
+
+function loadSavedAccountId() {
+  try {
+    return localStorage.getItem(ACCT_MEMORY_KEY) || "all";
+  } catch {
+    return "all";
+  }
+}
+
+function persistAccountId(val) {
+  try {
+    localStorage.setItem(ACCT_MEMORY_KEY, String(val || "all"));
+  } catch { /* ignore */ }
+}
+
+const _initialAccountId = loadSavedAccountId();
+let _accountIdInternal = _initialAccountId;
+
 export const state = {
-  tab: "dashboard",
+  category: navMemory.lastCategory,
+  tab: navMemory.lastSubTab[navMemory.lastCategory] || "dashboard",
   settingsSection: "connections",
-  accountId: "all",
+  get accountId() {
+    return _accountIdInternal;
+  },
+  set accountId(val) {
+    _accountIdInternal = String(val || "all");
+    persistAccountId(_accountIdInternal);
+  },
   sleeveFilter: "all",
   privacy: localStorage.getItem("rh_privacy") === "1",
   wide: localStorage.getItem("rh_wide") === "1",
@@ -65,16 +196,98 @@ const TAX_TAG_OPTIONS = ["ROC / 1256", "Qualified", "Ordinary", "Treasury"];
 
 const TABS = {
   dashboard: renderDashboard,
-  positions: renderPositions,
-  transactions: renderTransactions,
-  cashflow: renderCashFlow,
-  dividends: renderDividends,
-  monthclose: renderMonthClose,
-  ledger: renderLedger,
   reports: renderReports,
-  calculator: renderCalculator,
+  performance: (root, opts) => renderExperimentalView(root, { ...opts, subTab: "performance" }),
+  positions: renderPositions,
+  diversification: (root, opts) => renderExperimentalView(root, { ...opts, subTab: "diversification" }),
+  rebalancer: (root, opts) => renderExperimentalView(root, { ...opts, subTab: "rebalancer" }),
+  dividends: (root, opts) => renderDividends(root, { ...opts, mode: "overview" }),
+  calendar: (root, opts) => renderDividends(root, { ...opts, mode: "calendar" }),
+  tax: (root, opts) => renderDividends(root, { ...opts, mode: "tax" }),
+  quality: (root, opts) => renderExperimentalView(root, { ...opts, subTab: "divquality" }),
+  cashflow: renderCashFlow,
+  monthclose: renderMonthClose,
+  transactions: renderTransactions,
+  ledger: renderLedger,
+  allocator: (root, opts) => renderCalculator(root, { ...opts, section: "allocator" }),
+  watchlist: (root, opts) => renderCalculator(root, { ...opts, section: "watchlist" }),
+  forecast: (root, opts) => renderExperimentalView(root, { ...opts, subTab: "forecast" }),
   connections: renderConnections,
 };
+
+function resolveRoute(rawInput) {
+  const clean = String(rawInput || "").replace(/^#/, "").trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === "connections" || clean === "settings") {
+    return { category: "connections", tab: "connections" };
+  }
+  if (clean.includes("/")) {
+    const [rawCat, rawSub] = clean.split("/", 2);
+    const catId = rawCat.trim();
+    const subId = LEGACY_ALIASES[rawSub?.trim()] || rawSub?.trim();
+    if (catId === "connections" || catId === "settings") {
+      return { category: "connections", tab: "connections" };
+    }
+    const catObj = NAV_CAT_MAP.get(catId);
+    if (catObj) {
+      if (subId && catObj.items.some((it) => it.id === subId)) {
+        return { category: catObj.id, tab: subId };
+      }
+      const remembered = navMemory.lastSubTab[catObj.id];
+      return { category: catObj.id, tab: catObj.items.some((it) => it.id === remembered) ? remembered : catObj.defaultSub };
+    }
+    if (subId && SUBTAB_TO_CAT.has(subId)) {
+      return { category: SUBTAB_TO_CAT.get(subId), tab: subId };
+    }
+    return null;
+  }
+  const aliased = LEGACY_ALIASES[clean] || clean;
+  if (NAV_CAT_MAP.has(aliased)) {
+    const catObj = NAV_CAT_MAP.get(aliased);
+    const remembered = navMemory.lastSubTab[aliased];
+    return { category: aliased, tab: catObj.items.some((it) => it.id === remembered) ? remembered : catObj.defaultSub };
+  }
+  if (SUBTAB_TO_CAT.has(aliased)) {
+    return { category: SUBTAB_TO_CAT.get(aliased), tab: aliased };
+  }
+  return null;
+}
+
+function renderCategorySubnav(prevCategory) {
+  const wrap = document.getElementById("category-subnav-wrap");
+  const nav = document.getElementById("category-subnav");
+  if (!wrap || !nav) return;
+
+  const catObj = NAV_CAT_MAP.get(state.category);
+  if (!catObj) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+
+  const existingCat = nav.dataset.catId || "";
+  if (existingCat !== catObj.id || !nav.querySelector("button[data-subtab]")) {
+    nav.dataset.catId = catObj.id;
+    nav.innerHTML = catObj.items
+      .map((item) => {
+        const active = item.id === state.tab;
+        return `<button type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-subtab="${escapeHtml(item.id)}" class="${active ? "active" : ""}"><span>${escapeHtml(item.label)}</span>${item.lab ? `<span class="subnav-lab-pill">LAB</span>` : ""}</button>`;
+      })
+      .join("");
+    nav.querySelectorAll("button[data-subtab]").forEach((btn) => {
+      btn.onclick = () => switchTab(btn.dataset.subtab);
+    });
+    delete nav.dataset.lgMounted;
+    syncSegmentedLens(nav, { immediate: true });
+  } else {
+    nav.querySelectorAll("button[data-subtab]").forEach((btn) => {
+      const active = btn.dataset.subtab === state.tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    syncSegmentedLens(nav, { immediate: prevCategory !== catObj.id });
+  }
+}
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -257,26 +470,41 @@ export function taxTagBadgeClass(tag) {
 }
 
 export async function withPreservedFocus(root, fn) {
-  const scrollY = window.scrollY;
+  const scrollY = scrollLocked ? lockedScrollY : window.scrollY;
   const active = document.activeElement;
-  const activeId = active && root && root.contains(active) ? active.id : "";
+  const overlayOpen = hasBlockingOverlayOpen();
+  const activeId = !overlayOpen && active && root && root.contains(active) ? active.id : "";
   const selStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
   const selEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
-  await fn();
-  if (activeId && root) {
-    const next = root.querySelector(`#${CSS.escape(activeId)}`);
-    if (next) {
-      next.focus({ preventScroll: true });
-      if (selStart !== null && typeof next.setSelectionRange === "function") {
-        try {
-          next.setSelectionRange(selStart, selEnd ?? selStart);
-        } catch {
-          /* ignore non-text inputs */
+  const prevMinH = root ? root.style.minHeight : "";
+  if (root && root.offsetHeight > 0) {
+    root.style.minHeight = `${root.offsetHeight}px`;
+  }
+  try {
+    await fn();
+  } finally {
+    if (root) {
+      requestAnimationFrame(() => {
+        if (root.isConnected) root.style.minHeight = prevMinH;
+      });
+    }
+  }
+  if (!hasBlockingOverlayOpen()) {
+    if (activeId && root) {
+      const next = root.querySelector(`#${CSS.escape(activeId)}`);
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (selStart !== null && typeof next.setSelectionRange === "function") {
+          try {
+            next.setSelectionRange(selStart, selEnd ?? selStart);
+          } catch {
+            /* ignore non-text inputs */
+          }
         }
       }
     }
+    window.scrollTo({ top: scrollY, behavior: "instant" });
   }
-  window.scrollTo({ top: scrollY, behavior: "instant" });
 }
 
 export function showToast(message, variant = "info") {
@@ -319,24 +547,131 @@ export async function apiFetch(url, options = {}) {
 
 let modalCloseTimer = null;
 let modalOpenSeq = 0;
+let modalReturnFocusEl = null;
+let scrollLocked = false;
+let lockedScrollY = 0;
+let scrollGuardCleanup = null;
 
-function syncBodyScrollLock() {
+function hasBlockingOverlayOpen() {
   const overlay = document.getElementById("modal-overlay");
+  const cmd = document.getElementById("cmd-palette-overlay");
   const sheet = document.getElementById("mobile-more-sheet");
-  const modalOpen = Boolean(overlay && overlay.classList.contains("is-open"));
-  const sheetOpen = Boolean(sheet && sheet.classList.contains("is-open"));
-  const shouldLock = modalOpen || sheetOpen;
-  if (shouldLock) {
-    if (!document.body.classList.contains("scroll-locked")) {
-      const sbw = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
-      document.documentElement.style.setProperty("--scrollbar-comp", `${sbw}px`);
+  const gate = document.getElementById("auth-gate");
+  return Boolean(
+    (overlay && overlay.classList.contains("is-open"))
+    || (cmd && cmd.classList.contains("is-open"))
+    || (sheet && sheet.classList.contains("is-open"))
+    || (gate && !gate.classList.contains("hidden"))
+  );
+}
+
+function canScrollInDirection(el, deltaY) {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  const style = window.getComputedStyle(el);
+  const oy = style.overflowY;
+  if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 1) {
+    if (deltaY < 0 && el.scrollTop > 0) return true;
+    if (deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+  }
+  return false;
+}
+
+function findScrollableAncestorInsideOverlay(target, deltaY) {
+  const overlayRoot = target?.closest?.("#modal-overlay, #cmd-palette-overlay, #mobile-more-sheet, #auth-gate");
+  if (!overlayRoot) return null;
+  let cur = target;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    if (canScrollInDirection(cur, deltaY)) return cur;
+    if (cur === overlayRoot) break;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function attachScrollGuard() {
+  if (scrollGuardCleanup) return;
+  let lastTouchY = null;
+
+  const onWheel = (e) => {
+    if (!scrollLocked) return;
+    if (!findScrollableAncestorInsideOverlay(e.target, e.deltaY)) {
+      e.preventDefault();
     }
+  };
+
+  const onTouchStart = (e) => {
+    if (e.touches && e.touches.length === 1) {
+      lastTouchY = e.touches[0].clientY;
+    }
+  };
+
+  const onTouchMove = (e) => {
+    if (!scrollLocked || !e.touches || e.touches.length !== 1) return;
+    const curY = e.touches[0].clientY;
+    const deltaY = lastTouchY === null ? 0 : lastTouchY - curY;
+    lastTouchY = curY;
+    if (!findScrollableAncestorInsideOverlay(e.target, deltaY)) {
+      e.preventDefault();
+    }
+  };
+
+  const onKeyDown = (e) => {
+    if (!scrollLocked) return;
+    const scrollKeys = new Set(["Space", " ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"]);
+    if (!scrollKeys.has(e.key)) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(t.tagName))) return;
+    if (t?.closest?.("#modal-overlay, #cmd-palette-overlay, #mobile-more-sheet, #auth-gate")) {
+      const hasScrollable = findScrollableAncestorInsideOverlay(t, e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" ? -1 : 1);
+      if (hasScrollable) return;
+    }
+    e.preventDefault();
+  };
+
+  const onScrollClamp = () => {
+    if (!scrollLocked) return;
+    if (Math.abs(window.scrollY - lockedScrollY) > 1) {
+      window.scrollTo({ top: lockedScrollY, behavior: "instant" });
+    }
+  };
+
+  document.addEventListener("wheel", onWheel, { passive: false });
+  document.addEventListener("touchstart", onTouchStart, { passive: true });
+  document.addEventListener("touchmove", onTouchMove, { passive: false });
+  document.addEventListener("keydown", onKeyDown, { capture: true });
+  window.addEventListener("scroll", onScrollClamp, { passive: true });
+
+  scrollGuardCleanup = () => {
+    document.removeEventListener("wheel", onWheel);
+    document.removeEventListener("touchstart", onTouchStart);
+    document.removeEventListener("touchmove", onTouchMove);
+    document.removeEventListener("keydown", onKeyDown, { capture: true });
+    window.removeEventListener("scroll", onScrollClamp);
+  };
+}
+
+export function syncBodyScrollLock() {
+  const shouldLock = hasBlockingOverlayOpen();
+  if (shouldLock && !scrollLocked) {
+    lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const sbw = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+    document.documentElement.style.setProperty("--scrollbar-comp", `${sbw}px`);
     document.documentElement.classList.add("scroll-locked");
     document.body.classList.add("scroll-locked");
-  } else {
+    scrollLocked = true;
+    attachScrollGuard();
+  } else if (!shouldLock && scrollLocked) {
+    scrollLocked = false;
+    if (scrollGuardCleanup) {
+      scrollGuardCleanup();
+      scrollGuardCleanup = null;
+    }
     document.documentElement.classList.remove("scroll-locked");
     document.body.classList.remove("scroll-locked");
     document.documentElement.style.setProperty("--scrollbar-comp", "0px");
+    if (Math.abs(window.scrollY - lockedScrollY) > 1) {
+      window.scrollTo({ top: lockedScrollY, behavior: "instant" });
+    }
   }
 }
 
@@ -346,8 +681,13 @@ export function openModal(title, html, onMount) {
     clearTimeout(modalCloseTimer);
     modalCloseTimer = null;
   }
-  modalOpenSeq += 1;
   const overlay = document.getElementById("modal-overlay");
+  const wasOpen = Boolean(overlay && overlay.classList.contains("is-open"));
+  if (!wasOpen) {
+    const active = document.activeElement;
+    modalReturnFocusEl = active && active !== document.body ? active : null;
+  }
+  modalOpenSeq += 1;
   document.getElementById("modal-title").textContent = title;
   const body = document.getElementById("modal-body");
   body.innerHTML = html;
@@ -358,6 +698,11 @@ export function openModal(title, html, onMount) {
   syncBodyScrollLock();
   if (onMount) onMount(body);
   enhanceLiquidGlass(body);
+  const card = overlay.querySelector(".modal-card");
+  if (card && !overlay.contains(document.activeElement)) {
+    if (!card.hasAttribute("tabindex")) card.setAttribute("tabindex", "-1");
+    card.focus({ preventScroll: true });
+  }
 }
 
 export function closeModal() {
@@ -368,8 +713,15 @@ export function closeModal() {
     clearTimeout(modalCloseTimer);
     modalCloseTimer = null;
   }
+  const returnEl = modalReturnFocusEl;
+  modalReturnFocusEl = null;
   overlay.classList.remove("is-open");
   syncBodyScrollLock();
+  if (returnEl && returnEl.isConnected && !overlay.contains(returnEl)) {
+    try {
+      returnEl.focus({ preventScroll: true });
+    } catch { /* ignore */ }
+  }
   modalCloseTimer = setTimeout(() => {
     modalCloseTimer = null;
     overlay.classList.add("hidden");
@@ -1191,7 +1543,7 @@ function closeTopbarPopovers() {
   }
 }
 
-const MOBILE_MORE_TABS = new Set(["transactions", "monthclose", "ledger", "reports", "calculator", "connections"]);
+const MOBILE_MORE_TABS = new Set(["connections"]);
 let sheetCloseTimer = null;
 
 function openMobileMoreSheet() {
@@ -1232,29 +1584,47 @@ function closeMobileMoreSheet() {
 }
 
 export function switchTab(tabName) {
-  const target = TABS[tabName] ? tabName : "dashboard";
-  state.tab = target;
-  if (location.hash !== `#${target}`) {
-    history.replaceState(null, "", `#${target}`);
+  const prevCategory = state.category;
+  const fallbackCat = NAV_CAT_MAP.has(navMemory.lastCategory) ? navMemory.lastCategory : "overview";
+  const fallback = {
+    category: fallbackCat,
+    tab: navMemory.lastSubTab[fallbackCat] || NAV_CAT_MAP.get(fallbackCat).defaultSub,
+  };
+  const resolved = resolveRoute(tabName) || fallback;
+  state.category = resolved.category;
+  state.tab = resolved.tab;
+
+  if (resolved.category !== "connections" && NAV_CAT_MAP.has(resolved.category)) {
+    navMemory.lastCategory = resolved.category;
+    navMemory.lastSubTab[resolved.category] = resolved.tab;
+    saveNavMemory();
   }
+
+  const nextHash = resolved.category === "connections" ? "#connections" : `#${resolved.category}/${resolved.tab}`;
+  if (location.hash !== nextHash) {
+    history.replaceState(null, "", nextHash);
+  }
+
   document.querySelectorAll("#main-nav .nav-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === target);
+    btn.classList.toggle("active", btn.dataset.cat === resolved.category);
   });
   const connBtn = document.getElementById("btn-connections");
   if (connBtn) {
-    connBtn.classList.toggle("active", target === "connections");
-    connBtn.setAttribute("aria-pressed", target === "connections" ? "true" : "false");
+    connBtn.classList.toggle("active", resolved.category === "connections");
+    connBtn.setAttribute("aria-pressed", resolved.category === "connections" ? "true" : "false");
   }
-  document.querySelectorAll("#mobile-nav .mobile-nav-btn[data-tab]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === target);
+  document.querySelectorAll("#mobile-nav .mobile-nav-btn[data-cat]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.cat === resolved.category);
   });
   document.querySelectorAll("#mobile-more-sheet .mobile-sheet-btn[data-tab]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === target);
+    btn.classList.toggle("active", btn.dataset.tab === resolved.tab);
   });
   const moreBtn = document.getElementById("mobile-more-btn");
   if (moreBtn) {
-    moreBtn.classList.toggle("active", MOBILE_MORE_TABS.has(target));
+    moreBtn.classList.toggle("active", MOBILE_MORE_TABS.has(resolved.tab));
   }
+
+  renderCategorySubnav(prevCategory);
   syncNavLenses();
   closeTopbarPopovers();
   closeModal();
@@ -1419,7 +1789,8 @@ export function showAuthGate(message = "") {
       errEl.classList.add("hidden");
     }
   }
-  setTimeout(() => document.getElementById("auth-username")?.focus(), 40);
+  syncBodyScrollLock();
+  setTimeout(() => document.getElementById("auth-username")?.focus({ preventScroll: true }), 40);
 }
 
 export function hideAuthGate() {
@@ -1433,6 +1804,7 @@ export function hideAuthGate() {
     errEl.classList.add("hidden");
   }
   if (pwEl) pwEl.value = "";
+  syncBodyScrollLock();
 }
 
 export async function refreshAuthStatus() {
@@ -1565,7 +1937,11 @@ async function initShell() {
   }
 
   document.querySelectorAll("#main-nav .nav-tab").forEach((btn) => {
-    btn.onclick = () => switchTab(btn.dataset.tab);
+    btn.onclick = () => switchTab(btn.dataset.cat || btn.dataset.tab);
+  });
+
+  document.querySelectorAll("#mobile-nav .mobile-nav-btn[data-cat]").forEach((btn) => {
+    btn.onclick = () => switchTab(btn.dataset.cat);
   });
 
   document.querySelectorAll("#mobile-nav .mobile-nav-btn[data-tab]").forEach((btn) => {
@@ -1692,8 +2068,8 @@ async function initShell() {
         updateAuthUI();
         hideAuthGate();
         refreshSyncStatus();
-        const h = location.hash.replace("#", "").toLowerCase();
-        switchTab(TABS[h] ? h : "dashboard");
+        const h = location.hash.replace(/^#/, "").toLowerCase();
+        switchTab(resolveRoute(h) ? h : navMemory.lastCategory);
       } catch (err) {
         if (errEl) {
           errEl.textContent = err.message || "Sign-in failed.";
@@ -1758,8 +2134,9 @@ async function initShell() {
 
   window.addEventListener("hashchange", () => {
     if (state.auth?.enabled && !state.auth?.authenticated) return;
-    const h = location.hash.replace("#", "").toLowerCase();
-    if (TABS[h] && h !== state.tab) switchTab(h);
+    const h = location.hash.replace(/^#/, "").toLowerCase();
+    const res = resolveRoute(h);
+    if (res && (res.category !== state.category || res.tab !== state.tab)) switchTab(h);
   });
 
   await refreshAuthStatus();
@@ -1771,8 +2148,8 @@ async function initShell() {
   }
 
   refreshSyncStatus();
-  const initialHash = location.hash.replace("#", "").toLowerCase();
-  switchTab(TABS[initialHash] ? initialHash : "dashboard");
+  const initialHash = location.hash.replace(/^#/, "").toLowerCase();
+  switchTab(resolveRoute(initialHash) ? initialHash : navMemory.lastCategory);
 }
 
 document.addEventListener("DOMContentLoaded", initShell);

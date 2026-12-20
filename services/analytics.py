@@ -1723,10 +1723,23 @@ def get_dividends(account_id: str | None = None) -> dict[str, Any]:
 
     proj_mode = _get_projection_mode()
     est_annual_income = 0.0
+    est_annual_drip_runrate = 0.0
+    dated_cur_month_syms: set[str] = {
+        ev["symbol"] for ev in calendar_events if ev["date"].startswith(cur_mk)
+    }
     undated_scheduled: list[dict[str, Any]] = []
     for sym, pos in pos_by_sym.items():
         meta = meta_rows.get(sym, {})
-        est_annual_income += float(pos["proj_annual_div"] or 0.0)
+        pos_proj_ann = float(pos["proj_annual_div"] or 0.0)
+        est_annual_income += pos_proj_ann
+        pos_mv = float(pos["market_value"] or 0.0)
+        if pos_proj_ann > 0:
+            if pos_mv > 0:
+                ann_yield = min(2.0, pos_proj_ann / pos_mv)
+                periods_yr = max(1.0, float(meta.get("periods_per_year") or 12.0))
+                est_annual_drip_runrate += pos_proj_ann * ((1.0 + ann_yield / periods_yr) ** periods_yr)
+            else:
+                est_annual_drip_runrate += pos_proj_ann
         proj_evs = _project_symbol_events_12m(
             pos,
             meta,
@@ -1739,6 +1752,8 @@ def get_dividends(account_id: str | None = None) -> dict[str, Any]:
             mk = ev["pay_date"][:7]
             if mk in proj_map:
                 proj_map[mk]["projected"] += ev["amount"]
+            if mk == cur_mk:
+                dated_cur_month_syms.add(ev["symbol"])
             calendar_events.append(
                 {
                     "symbol": ev["symbol"],
@@ -1751,12 +1766,13 @@ def get_dividends(account_id: str | None = None) -> dict[str, Any]:
                     "description": f"Projected {ev['cadence']} dividend ({ev['symbol']})",
                 }
             )
-        if float(pos["proj_annual_div"] or 0.0) > 0 and not meta.get("next_pay_date"):
+        if pos_proj_ann > 0 and not meta.get("next_pay_date") and sym not in dated_cur_month_syms:
             undated_scheduled.append(
                 {
                     "symbol": sym,
                     "cadence": meta.get("cadence") or "—",
-                    "amount": round(float(pos["proj_annual_div"]) / max(1.0, float(meta.get("periods_per_year") or 12.0)), 2),
+                    "amount": round(pos_proj_ann / max(1.0, float(meta.get("periods_per_year") or 12.0)), 2),
+                    "reason": "Pay date not yet announced",
                 }
             )
 
@@ -1815,6 +1831,8 @@ def get_dividends(account_id: str | None = None) -> dict[str, Any]:
     }
 
     est_annual_income = round(est_annual_income, 2)
+    est_annual_drip_runrate = round(est_annual_drip_runrate, 2)
+    drip_uplift_annual = round(est_annual_drip_runrate - est_annual_income, 2)
     est_monthly_income = round(est_annual_income / 12.0, 2)
 
     total_mv = sum(p["market_value"] for p in positions)
@@ -1991,6 +2009,8 @@ def get_dividends(account_id: str | None = None) -> dict[str, Any]:
         },
         "projections": {
             "est_annual_income": est_annual_income,
+            "est_annual_drip_runrate": est_annual_drip_runrate,
+            "drip_uplift_annual": drip_uplift_annual,
             "est_monthly_income": est_monthly_income,
             "yield_on_cost": yield_on_cost,
             "yoc_basis_count": len(basis_holdings),
@@ -2792,6 +2812,8 @@ def get_connections() -> dict[str, Any]:
             for r in conn.execute("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 40").fetchall()
         ]
 
+    from services import market_data  # local import avoids circularity
+
     return {
         "simplefin": {
             "connected": bool(access_url),
@@ -2804,6 +2826,7 @@ def get_connections() -> dict[str, Any]:
             "warnings_checked_at": warn_obj.get("checked_at"),
             "last_upstream_at": settings.get("simplefin_last_upstream_at"),
         },
+        "market_providers": market_data.get_api_providers_status(),
         "accounts": accounts,
         "schedule": {
             "enabled": schedule_enabled,
@@ -2846,9 +2869,11 @@ DEFAULT_REPORTS_BOARD_CARDS: list[dict[str, Any]] = [
     {"id": "net_equity", "title": "Net equity", "visible": True, "size": "M"},
     {"id": "margin_used", "title": "Margin used (borrowed)", "visible": True, "size": "M"},
     {"id": "holdings", "title": "Holdings", "visible": True, "size": "L"},
+    {"id": "total_return_by_holding", "title": "Total return by holding", "visible": True, "size": "M"},
     {"id": "price_ma_1", "title": "Price and moving averages", "visible": True, "size": "L", "symbol": None},
     {"id": "top_payers", "title": "Top payers", "visible": True, "size": "M"},
     {"id": "news", "title": "News", "visible": True, "size": "M"},
+    {"id": "volatility_index", "title": "Volatility index", "visible": True, "size": "M"},
     # Hidden by default
     {"id": "net_spread", "title": "Net spread", "visible": False, "size": "S"},
     {"id": "income_estimator", "title": "Income estimator", "visible": False, "size": "M"},
@@ -3363,6 +3388,53 @@ def get_reports_board(account_id: str | None = None, period: str = "1y") -> dict
             "period_dividends": round(holding_div_period.get(sym, 0.0), 2),
         })
 
+    # Total return by holding (true return = price P/L + dividends + realized P/L)
+    tr_items: list[dict[str, Any]] = []
+    tr_sum = 0.0
+    pg_sum = 0.0
+    div_sum = 0.0
+    winners_count = 0
+    drags_count = 0
+    covered_count = 0
+    for p in positions:
+        tr_val = p.get("total_return")
+        pg_val = p.get("total_gain")
+        dv_val = float(p.get("dividends_received") or 0.0)
+        rg_val = float(p.get("realized_gain") or 0.0)
+        cb_val = p.get("cost_basis")
+        if tr_val is not None:
+            tr_f = float(tr_val)
+            tr_sum += tr_f
+            covered_count += 1
+            if tr_f > 0:
+                winners_count += 1
+            elif tr_f < 0:
+                drags_count += 1
+        if pg_val is not None:
+            pg_sum += float(pg_val)
+        div_sum += dv_val
+        tr_items.append({
+            "symbol": p["symbol"],
+            "name": p.get("name") or p["symbol"],
+            "market_value": round(float(p.get("market_value") or 0.0), 2),
+            "cost_basis": round(float(cb_val), 2) if cb_val is not None else None,
+            "price_gain": round(float(pg_val), 2) if pg_val is not None else None,
+            "dividends_received": round(dv_val, 2),
+            "realized_gain": round(rg_val, 2),
+            "total_return": round(float(tr_val), 2) if tr_val is not None else None,
+            "total_return_pct": round(float(p["total_return_pct"]), 2) if p.get("total_return_pct") is not None else None,
+            "capital_recovered_pct": round(float(p["capital_recovered_pct"]), 2) if p.get("capital_recovered_pct") is not None else None,
+            "status": p.get("true_return_status"),
+        })
+    tr_items.sort(
+        key=lambda x: (
+            x["total_return"] is not None,
+            x["total_return"] if x["total_return"] is not None else -1e18,
+            x["dividends_received"],
+        ),
+        reverse=True,
+    )
+
     top_payers_out = [
         {"symbol": sym, "total_dividends": round(val, 2)}
         for sym, val in sorted_payers[:8]
@@ -3436,6 +3508,17 @@ def get_reports_board(account_id: str | None = None, period: str = "1y") -> dict
             "current_margin_used": total_margin_used,
         },
         "holdings": holdings_out,
+        "total_return_by_holding": {
+            "summary": {
+                "total_return_sum": round(tr_sum, 2),
+                "price_gain_sum": round(pg_sum, 2),
+                "dividends_sum": round(div_sum, 2),
+                "winners_count": winners_count,
+                "drags_count": drags_count,
+                "covered_count": covered_count,
+            },
+            "items": tr_items,
+        },
         "top_payers": top_payers_out,
         "net_spread": {
             "spread": net_spread_range,

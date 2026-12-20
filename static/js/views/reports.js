@@ -8,6 +8,7 @@ import {
   fmtMoney,
   fmtPct,
   fmtQty,
+  fmtRelativeTime,
   showToast,
   state,
 } from "../app.js";
@@ -18,8 +19,10 @@ import {
   renderReportsPriceMAChart,
   renderReportsSparklineChart,
   renderReportsStackedBarChart,
+  renderReportsVolatilityChart,
 } from "../charts.js";
 import {
+  IconArrowsClockwise,
   IconCaretLeft,
   IconCaretRight,
   IconDotsSixVertical,
@@ -46,11 +49,15 @@ const boardState = {
   comingUpExpanded: false,
   next12Expanded: false,
   holdingsExpanded: false,
+  totalReturnExpanded: false,
+  totalReturnSort: "dollars", // dollars | pct | divs
   acctValRange: "1y", // 3m | 6m | 1y | 2y | all
   acctValMode: "net", // net | gross
-  priceCardOpts: {}, // { [cardId]: { tf: '1y'|'6m'|'90d'|'30d', show50: true, show100: false, show200: true } }
+  priceCardOpts: {}, // { [cardId]: { tf, show50, show100, show200, showExDiv, showPaid, showBuys, showAvgCost } }
   priceCache: {}, // { [symbol]: data }
-  newsCache: {}, // { [symbol]: items }
+  newsMode: "ticker", // ticker | underlying | portfolio
+  newsCache: {}, // { [cacheKey]: { fetchedAtMs, payload } }
+  volatilityCache: null,
   estimatorResult: null,
   estimatorForm: { symbol: "QQQI", mode: "amount", value: "10000" },
   landedIds: [],
@@ -63,6 +70,10 @@ function getPriceOpts(cardId) {
       show50: true,
       show100: false,
       show200: true,
+      showExDiv: true,
+      showPaid: true,
+      showBuys: true,
+      showAvgCost: true,
     };
   }
   return boardState.priceCardOpts[cardId];
@@ -158,7 +169,13 @@ function filterPriceSeriesByTimeframe(raw, tf) {
 export async function renderReports() {
   const { isCurrent } = beginViewRender("reports");
   const root = document.getElementById("view-root");
-  root.innerHTML = `<div class="loading-state">Loading Reports Board…</div>`;
+  const isMounted = Boolean(root.querySelector(".rb-page"));
+  const prevScrollY = window.scrollY;
+  if (isMounted) {
+    root.classList.add("is-refreshing");
+  } else {
+    root.innerHTML = `<div class="loading-state">Loading Reports Board…</div>`;
+  }
 
   let data;
   try {
@@ -169,10 +186,16 @@ export async function renderReports() {
     data = await api(`/api/reports/board?${qs.toString()}`);
   } catch (err) {
     if (!isCurrent()) return;
-    root.innerHTML = `<div class="empty-state">Failed to load Reports Board: ${escapeHtml(err.message)}</div>`;
+    root.classList.remove("is-refreshing");
+    if (!isMounted) {
+      root.innerHTML = `<div class="empty-state">Failed to load Reports Board: ${escapeHtml(err.message)}</div>`;
+    } else {
+      showToast(`Failed to refresh Reports Board: ${err.message}`, "error");
+    }
     return;
   }
   if (!isCurrent()) return;
+  root.classList.remove("is-refreshing");
 
   if (data.empty) {
     root.innerHTML = `
@@ -270,7 +293,7 @@ export async function renderReports() {
     slot.innerHTML = boardState.focusedSymbol
       ? `
         <div class="rb-focus-banner">
-          <span>Showing <strong>${escapeHtml(boardState.focusedSymbol)}</strong> across Coming up, Holdings, Top payers, Price &amp; Moving Averages, News, and Options.</span>
+          <span>Showing <strong>${escapeHtml(boardState.focusedSymbol)}</strong> across Coming up, Holdings, Total return, Top payers, Price &amp; Moving Averages, News, and Options.</span>
           <button type="button" id="rb-clear-focus" class="btn btn-secondary btn-sm">Show whole board</button>
         </div>
       `
@@ -291,14 +314,14 @@ export async function renderReports() {
     boardState.focusedSymbol = sym;
     boardState.slot1Symbol = sym;
     renderFocusSlot();
-    updateCards(["coming_up", "holdings", "top_payers", "price_ma_1", "news", "options_by_underlying"]);
+    updateCards(["coming_up", "holdings", "total_return_by_holding", "top_payers", "price_ma_1", "news", "options_by_underlying"]);
   }
 
   function clearHoldingFocus() {
     if (!boardState.focusedSymbol) return;
     boardState.focusedSymbol = null;
     renderFocusSlot();
-    updateCards(["coming_up", "holdings", "top_payers", "price_ma_1", "options_by_underlying"]);
+    updateCards(["coming_up", "holdings", "total_return_by_holding", "top_payers", "price_ma_1", "options_by_underlying"]);
   }
 
   function updateSignalsMarginTile() {
@@ -447,20 +470,68 @@ export async function renderReports() {
     }
   }
 
-  async function loadNewsIfNeeded(sym) {
-    if (!sym) return [];
-    if (boardState.newsCache[sym]) return boardState.newsCache[sym];
+  const NEWS_CACHE_TTL_MS = 15 * 60 * 1000;
+
+  function newsCacheKey(sym, mode) {
+    return `${mode}:${mode === "portfolio" ? state.accountId || "all" : sym}`;
+  }
+
+  async function loadNewsIfNeeded(sym, mode = "ticker", forceRefresh = false) {
+    const key = newsCacheKey(sym, mode);
+    const cached = boardState.newsCache[key];
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < NEWS_CACHE_TTL_MS) {
+      return cached.payload;
+    }
     try {
-      const res = await api(`/api/reports/news?symbol=${encodeURIComponent(sym)}`);
-      boardState.newsCache[sym] = res.items || [];
-      return boardState.newsCache[sym];
+      const qs = new URLSearchParams({
+        symbol: sym || "",
+        mode,
+        account_id: state.accountId || "all",
+      });
+      if (forceRefresh) qs.set("refresh", "1");
+      const res = await api(`/api/reports/news?${qs.toString()}`);
+      const payload = Array.isArray(res)
+        ? { symbol: sym, mode, context_label: sym, sources_used: [], items: res }
+        : {
+            symbol: res?.symbol || sym,
+            mode: res?.mode || mode,
+            context_label: res?.context_label || sym,
+            sources_used: res?.sources_used || [],
+            fetched_at: res?.fetched_at || null,
+            items: res?.items || [],
+          };
+      boardState.newsCache[key] = { fetchedAtMs: Date.now(), payload };
+      return payload;
     } catch {
-      return [];
+      return { symbol: sym, mode, context_label: sym, sources_used: [], items: [] };
+    }
+  }
+
+  async function loadVolatilityIfNeeded() {
+    if (boardState.volatilityCache) return boardState.volatilityCache;
+    try {
+      const res = await api("/api/reports/volatility");
+      boardState.volatilityCache = res;
+      return res;
+    } catch {
+      return {
+        empty: true,
+        overall_regime: "normal",
+        overall_label: "Unavailable",
+        guidance_title: "Volatility data unavailable",
+        guidance_sub: "Could not load VIX or VXN history right now.",
+        indices: [],
+      };
     }
   }
 
   function renderBoard() {
     if (!isCurrent()) return;
+    const savedScrollY = isMounted || root.querySelector(".rb-page") ? window.scrollY : prevScrollY;
+    const prevHeight = root.offsetHeight;
+    if (prevHeight > 0 && root.querySelector(".rb-page")) {
+      root.style.minHeight = `${prevHeight}px`;
+    }
     if (activeDragCleanup) {
       activeDragCleanup();
       activeDragCleanup = null;
@@ -556,6 +627,12 @@ export async function renderReports() {
     renderCustomizeSlot();
     renderFocusSlot();
     visibleCards.forEach((c) => hydrateCard(c, showMargin, activeSym, acctLabel, snapDateLabel, scopeText, curMonthShort));
+    if (savedScrollY > 0 && root.style.minHeight) {
+      window.scrollTo({ top: savedScrollY, behavior: "instant" });
+    }
+    requestAnimationFrame(() => {
+      root.style.minHeight = "";
+    });
 
     // Bind global controls
     document.getElementById("rb-customize-btn")?.addEventListener("click", () => {
@@ -1326,6 +1403,212 @@ export async function renderReports() {
       return;
     }
 
+    if (card.id === "total_return_by_holding") {
+      const trBlock = data.total_return_by_holding || { summary: {}, items: [] };
+      const sum = trBlock.summary || {};
+      const sortMode = boardState.totalReturnSort || "dollars";
+      const allItems = [...(trBlock.items || [])].sort((a, b) => {
+        if (sortMode === "pct") {
+          const va = a.total_return_pct ?? -1e18;
+          const vb = b.total_return_pct ?? -1e18;
+          return vb - va;
+        }
+        if (sortMode === "divs") {
+          return Number(b.dividends_received || 0) - Number(a.dividends_received || 0);
+        }
+        const va = a.total_return ?? -1e18;
+        const vb = b.total_return ?? -1e18;
+        return vb - va;
+      });
+      let shown = boardState.totalReturnExpanded ? allItems : allItems.slice(0, 10);
+      if (!boardState.totalReturnExpanded && boardState.focusedSymbol) {
+        const fItem = allItems.find((x) => x.symbol === boardState.focusedSymbol);
+        if (fItem && !shown.some((x) => x.symbol === fItem.symbol)) {
+          shown = [...shown, fItem];
+        }
+      }
+      const maxAbs = Math.max(
+        1,
+        ...allItems.map((it) => Math.abs(Number(sortMode === "divs" ? it.dividends_received || 0 : sortMode === "pct" ? it.total_return_pct || 0 : it.total_return || 0)))
+      );
+      const signCls = (v) => (v === null || v === undefined ? "muted" : Number(v) >= 0 ? "pos" : "neg");
+
+      body.innerHTML = `
+        <div class="rb-kpi-strip" style="margin-bottom:4px;">
+          <div><div class="rb-k-lbl">Total return</div><div class="rb-stat-num ${signCls(sum.total_return_sum)}">${fmtMoney(sum.total_return_sum, { signed: true })}</div></div>
+          <div><div class="rb-k-lbl">Price P/L</div><div class="rb-stat-num ${signCls(sum.price_gain_sum)}">${fmtMoney(sum.price_gain_sum, { signed: true })}</div></div>
+          <div><div class="rb-k-lbl">Dividends</div><div class="rb-stat-num pos">${fmtMoney(sum.dividends_sum)}</div></div>
+          <div style="margin-left:auto; align-self:center;">
+            <div class="rb-seg">
+              ${[
+                { k: "dollars", l: "$" },
+                { k: "pct", l: "%" },
+                { k: "divs", l: "Divs" },
+              ]
+                .map((m) => `<button type="button" class="rb-seg-btn ${sortMode === m.k ? "active" : ""}" data-trs="${m.k}">${m.l}</button>`)
+                .join("")}
+            </div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table rb-compact-table no-sticky-col">
+            <thead>
+              <tr>
+                <th>Holding</th>
+                <th class="num">Price P/L</th>
+                <th class="num">Divs</th>
+                <th></th>
+                <th class="num">Total Return</th>
+                <th class="num">Return %</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${shown
+                .map((it) => {
+                  const focused = boardState.focusedSymbol === it.symbol;
+                  const metric = sortMode === "divs" ? Number(it.dividends_received || 0) : sortMode === "pct" ? Number(it.total_return_pct || 0) : Number(it.total_return || 0);
+                  const wPct = Math.min(50, (Math.abs(metric) / maxAbs) * 50);
+                  const barHtml =
+                    sortMode === "divs"
+                      ? `<div class="rb-wt-track-plain"><div class="rb-wt-fill" style="width:${(wPct * 2).toFixed(1)}%; background:#34c77b;"></div></div>`
+                      : `<div class="rb-tr-bar-wrap">
+                          <span class="rb-tr-zero"></span>
+                          ${
+                            metric >= 0
+                              ? `<span class="rb-tr-bar-pos" style="width:${wPct.toFixed(1)}%;"></span>`
+                              : `<span class="rb-tr-bar-neg" style="width:${wPct.toFixed(1)}%;"></span>`
+                          }
+                        </div>`;
+                  const pill =
+                    it.status === "Net Winner"
+                      ? `<span class="badge badge-green" style="font-size:9.5px; padding:1px 5px;">Winner</span>`
+                      : it.status === "Net Drag"
+                      ? `<span class="badge badge-red" style="font-size:9.5px; padding:1px 5px;">Drag</span>`
+                      : "";
+                  return `
+                    <tr class="rb-click-row ${focused ? "is-focused" : ""}" data-focus-sym="${escapeHtml(it.symbol)}" aria-pressed="${focused ? "true" : "false"}">
+                      <td><div style="display:flex; align-items:center; gap:5px;"><strong>${escapeHtml(it.symbol)}</strong>${pill}</div></td>
+                      <td class="num ${signCls(it.price_gain)}">${it.price_gain !== null ? fmtMoney(it.price_gain, { signed: true }) : "—"}</td>
+                      <td class="num pos">${fmtMoney(it.dividends_received)}</td>
+                      <td style="min-width:86px;">${barHtml}</td>
+                      <td class="num ${signCls(it.total_return)}"><strong>${it.total_return !== null ? fmtMoney(it.total_return, { signed: true }) : "—"}</strong></td>
+                      <td class="num ${signCls(it.total_return_pct)}">${it.total_return_pct !== null ? fmtPct(it.total_return_pct, { signed: true }) : "—"}</td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="rb-card-subrow" style="margin-top:4px;">
+          <span class="muted">${sum.winners_count || 0} net positive, ${sum.drags_count || 0} negative (${shown.length} of ${allItems.length} shown)</span>
+          ${
+            allItems.length > 10
+              ? `<button type="button" class="btn btn-secondary btn-sm" id="rb-toggle-tr">${
+                  boardState.totalReturnExpanded ? "Show top 10" : `Show all ${allItems.length}`
+                }</button>`
+              : ""
+          }
+        </div>
+      `;
+      if (foot) foot.textContent = `${acctLabel} — Price P/L + cumulative dividends + realized P/L (cost basis on ${sum.covered_count || 0}/${allItems.length})`;
+      body.querySelectorAll("[data-trs]").forEach((b) => {
+        b.addEventListener("click", () => {
+          if (b.dataset.trs === boardState.totalReturnSort) return;
+          boardState.totalReturnSort = b.dataset.trs;
+          updateCards(["total_return_by_holding"]);
+        });
+      });
+      body.querySelectorAll("[data-focus-sym]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          syncHoldingFocus(tr.dataset.focusSym);
+        });
+      });
+      document.getElementById("rb-toggle-tr")?.addEventListener("click", () => {
+        boardState.totalReturnExpanded = !boardState.totalReturnExpanded;
+        updateCards(["total_return_by_holding"]);
+      });
+      return;
+    }
+
+    if (card.id === "volatility_index") {
+      const renderVolContent = (vol) => {
+        if (!isCurrent()) return;
+        const curBody = document.getElementById(`rb-body-${card.id}`);
+        const curFoot = document.getElementById(`rb-foot-${card.id}`);
+        if (!curBody) return;
+        curBody.style.minHeight = "";
+        if (!vol || vol.empty) {
+          curBody.innerHTML = `<div class="empty-state">${escapeHtml(vol?.guidance_sub || "Volatility index data is currently unavailable.")}</div>`;
+          if (curFoot) curFoot.textContent = "Source: Yahoo Finance (^VIX, ^VXN) — 2-year daily closes";
+          return;
+        }
+        const regCls =
+          vol.overall_regime === "cheap" ? "is-cheap" : vol.overall_regime === "elevated" ? "is-elevated" : "is-normal";
+        const panels = (vol.indices || []).map((idx) => {
+          const chg = Number(idx.change || 0);
+          const chgCls = chg > 0 ? "warn-text" : chg < 0 ? "pos" : "muted";
+          const iRegCls =
+            idx.regime === "cheap" ? "is-cheap" : idx.regime === "elevated" ? "is-elevated" : "is-normal";
+          return `
+            <div class="rb-vol-panel">
+              <div class="rb-vol-panel-head">
+                <div>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <strong>${escapeHtml(idx.label)}</strong>
+                    <span class="rb-vol-badge ${iRegCls}">${escapeHtml(idx.regime_label)}</span>
+                  </div>
+                  <div class="muted" style="font-size:11.5px;">${escapeHtml(idx.subtitle)}</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="rb-stat-num" style="line-height:1.15;">${idx.latest !== null ? Number(idx.latest).toFixed(2) : "—"}</div>
+                  <div class="${chgCls}" style="font-size:11.5px; font-variant-numeric:tabular-nums;">
+                    ${idx.change !== null ? `${chg > 0 ? "+" : ""}${chg.toFixed(2)} (${chg > 0 ? "+" : ""}${Number(idx.change_pct || 0).toFixed(1)}%)` : "—"}
+                  </div>
+                </div>
+              </div>
+              <div id="rb-chart-vol-${escapeHtml(idx.key)}" class="rb-chart-box" data-height="148" style="height:148px;"></div>
+              <div class="rb-vol-panel-meta muted">
+                <span>2Y Low <strong>${idx.low_2y ?? "—"}</strong> · Med <strong>${idx.median_2y ?? "—"}</strong> · High <strong>${idx.high_2y ?? "—"}</strong></span>
+                <span>${idx.percentile_2y !== null ? `${idx.percentile_2y.toFixed(0)}th pct` : ""}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        curBody.innerHTML = `
+          <div class="rb-vol-head">
+            <span class="rb-vol-badge ${regCls}"><span class="rb-vol-dot"></span>${escapeHtml(vol.overall_label)}</span>
+            <div style="min-width:0;">
+              <strong>${escapeHtml(vol.guidance_title)}</strong>
+              <span class="muted"> — ${escapeHtml(vol.guidance_sub)}</span>
+            </div>
+          </div>
+          <div class="rb-vol-grid">${panels}</div>
+          <div class="rb-vol-legend">
+            <span><i class="rb-dot" style="background:#34c77b;"></i> Green band below: cheap window</span>
+            <span><i class="rb-dot" style="background:#e2a93b;"></i> Orange band above: expensive stretch</span>
+          </div>
+        `;
+        if (curFoot) {
+          curFoot.textContent = `2-year daily closes from Yahoo Finance (^VIX, ^VXN)${vol.as_of ? ` — through ${fmtDateShort(vol.as_of)}` : ""}${vol.stale ? " (cached)" : ""}`;
+        }
+        (vol.indices || []).forEach((idx) => {
+          const el = document.getElementById(`rb-chart-vol-${idx.key}`);
+          if (el) renderReportsVolatilityChart(el, idx);
+        });
+      };
+
+      if (boardState.volatilityCache) {
+        renderVolContent(boardState.volatilityCache);
+      } else {
+        if (body.offsetHeight > 0) body.style.minHeight = `${body.offsetHeight}px`;
+        body.innerHTML = `<div class="loading-state" style="padding:24px;">Loading VIX &amp; VXN volatility history…</div>`;
+        loadVolatilityIfNeeded().then(renderVolContent);
+      }
+      return;
+    }
+
     if (PRICE_CARD_IDS.includes(card.id)) {
       const sym = getPriceCardSymbol(card);
       const opts = getPriceOpts(card.id);
@@ -1346,7 +1629,6 @@ export async function renderReports() {
         const high = raw.week52_high;
         const cur = raw.latest_close;
         const posPct = low && high && high > low && cur ? Math.min(100, Math.max(0, ((cur - low) / (high - low)) * 100)) : 50;
-        const showInlineClear = card.id === "price_ma_1" && Boolean(boardState.focusedSymbol);
 
         curBody.innerHTML = `
           <div class="rb-card-subrow">
@@ -1356,7 +1638,6 @@ export async function renderReports() {
               ${raw.close_date ? `<span class="muted">Close on ${fmtDateShort(raw.close_date)}</span>` : ""}
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              ${showInlineClear ? `<button type="button" class="btn btn-secondary btn-sm rb-inline-clear-focus">Show whole board</button>` : ""}
               <label class="rb-inline-ctrl">
                 <span class="muted">Holding</span>
                 <select class="select-sm rb-price-sym-sel" data-cid="${escapeHtml(card.id)}" aria-label="Holding">
@@ -1399,6 +1680,10 @@ export async function renderReports() {
               <button type="button" class="rb-ma-pill ${opts.show50 ? "active" : ""}" data-pma="show50"><i class="rb-dot" style="background:#f59e0b;"></i> 50-day</button>
               <button type="button" class="rb-ma-pill ${opts.show100 ? "active" : ""}" data-pma="show100"><i class="rb-dot" style="background:#a855f7;"></i> 100-day</button>
               <button type="button" class="rb-ma-pill ${opts.show200 ? "active" : ""}" data-pma="show200"><i class="rb-dot" style="background:#94a3b8;"></i> 200-day</button>
+              <button type="button" class="rb-ma-pill ${opts.showExDiv !== false ? "active" : ""}" data-pma="showExDiv"><i class="rb-dot" style="background:#34c77b;"></i> Ex-dividend</button>
+              <button type="button" class="rb-ma-pill ${opts.showPaid !== false ? "active" : ""}" data-pma="showPaid"><i class="rb-dot" style="background:#8ddcdc;"></i> Paid to you</button>
+              <button type="button" class="rb-ma-pill ${opts.showBuys !== false ? "active" : ""}" data-pma="showBuys"><i class="rb-dot rb-dot-ring"></i> You bought</button>
+              <button type="button" class="rb-ma-pill ${opts.showAvgCost !== false ? "active" : ""}" data-pma="showAvgCost"><i class="rb-dot-dashed-line"></i> Your average cost</button>
             </div>
           </div>
           <div id="rb-chart-${escapeHtml(card.id)}" class="rb-chart-box" data-height="225" style="height:225px;"></div>
@@ -1419,9 +1704,6 @@ export async function renderReports() {
         }
         renderReportsPriceMAChart(document.getElementById(`rb-chart-${card.id}`), filtered, opts, fmtMoney);
 
-        curBody.querySelector(".rb-inline-clear-focus")?.addEventListener("click", () => {
-          clearHoldingFocus();
-        });
         curBody.querySelector(".rb-price-sym-sel")?.addEventListener("change", async (e) => {
           const nextSym = e.target.value;
           if (card.id === "price_ma_1") {
@@ -1490,42 +1772,108 @@ export async function renderReports() {
     }
 
     if (card.id === "news") {
-      const renderNewsContent = (items) => {
+      const mode = boardState.newsMode || "ticker";
+      const key = newsCacheKey(activeSym, mode);
+      const srcLabel = (s) => {
+        if (s === "finnhub") return "Finnhub";
+        if (s === "tiingo") return "Tiingo";
+        if (s === "google_rss") return "Google News";
+        if (s === "yahoo_rss" || s === "yahoo") return "Yahoo";
+        return s || "News";
+      };
+      const fmtNewsAge = (iso, ageDays) => {
+        if (!iso) return "";
+        if (typeof ageDays === "number" && ageDays <= 7) return fmtRelativeTime(iso);
+        return fmtDateShort(iso);
+      };
+
+      const renderNewsContent = (payload, loading = false) => {
         if (!isCurrent()) return;
         const curBody = document.getElementById(`rb-body-${card.id}`);
         const curFoot = document.getElementById(`rb-foot-${card.id}`);
         if (!curBody) return;
         curBody.style.minHeight = "";
-        if (!items.length) {
-          curBody.innerHTML = `<div class="empty-state">No recent headlines found for ${escapeHtml(activeSym)}.</div>`;
-          if (curFoot) curFoot.textContent = `${activeSym} — No recent headlines`;
-          return;
-        }
-        curBody.innerHTML = `
-          <div class="rb-news-list">
-            ${items
-              .map(
-                (n) => `
-                <a class="rb-news-item" href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer">
-                  <div class="rb-news-title">${escapeHtml(n.title)}</div>
-                  <div class="rb-news-meta">${escapeHtml(n.publisher)}${n.published_at ? `, ${fmtDateShort(n.published_at)}` : ""}</div>
-                </a>
-              `
-              )
-              .join("")}
+        const items = payload?.items || [];
+        const ctxLabel = payload?.context_label || (mode === "portfolio" ? "Portfolio" : activeSym);
+        const sourcesUsed = Array.from(new Set((payload?.sources_used || []).map(srcLabel)));
+
+        const toolbarHtml = `
+          <div class="rb-news-toolbar">
+            <div class="rb-seg">
+              ${[
+                { k: "ticker", l: "Ticker" },
+                { k: "underlying", l: "Underlying" },
+                { k: "portfolio", l: "Portfolio" },
+              ]
+                .map((m) => `<button type="button" class="rb-seg-btn ${mode === m.k ? "active" : ""}" data-nmode="${m.k}">${m.l}</button>`)
+                .join("")}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; margin-left:auto;">
+              ${ctxLabel && ctxLabel !== activeSym ? `<span class="rb-news-context" title="${escapeHtml(ctxLabel)}">${escapeHtml(ctxLabel)}</span>` : ""}
+              <button type="button" class="btn btn-secondary btn-sm rb-news-refresh-btn" id="rb-news-refresh" title="Force refresh headlines" ${loading ? "disabled" : ""}>
+                ${IconArrowsClockwise({ size: 13 })}
+                <span>${loading ? "Refreshing…" : "Refresh"}</span>
+              </button>
+            </div>
           </div>
         `;
-        if (curFoot && items[0]?.published_at) {
-          curFoot.textContent = `${activeSym} — Newest headline ${fmtDateShort(items[0].published_at)}`;
+
+        if (loading) {
+          curBody.innerHTML = `${toolbarHtml}<div class="loading-state" style="padding:20px;">Loading headlines for ${escapeHtml(mode === "portfolio" ? "your portfolio" : activeSym)}…</div>`;
+        } else if (!items.length) {
+          curBody.innerHTML = `${toolbarHtml}<div class="empty-state" style="padding:20px;">No recent headlines found for ${escapeHtml(ctxLabel)}. Try <strong>Underlying</strong> or <strong>Portfolio</strong>.</div>`;
+          if (curFoot) curFoot.textContent = `${ctxLabel} — No recent headlines`;
+        } else {
+          curBody.innerHTML = `
+            ${toolbarHtml}
+            <div class="rb-news-list">
+              ${items
+                .map((n) => {
+                  const ageStr = fmtNewsAge(n.published_at, n.age_days);
+                  const srcCls = n.source === "finnhub" ? "is-finnhub" : n.source === "tiingo" ? "is-tiingo" : "";
+                  return `
+                    <a class="rb-news-item" href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer">
+                      <div class="rb-news-title">${escapeHtml(n.title)}</div>
+                      <div class="rb-news-meta-row">
+                        <span class="rb-news-meta">${escapeHtml(n.publisher)}${ageStr ? ` · ${escapeHtml(ageStr)}` : ""}</span>
+                        <span style="display:inline-flex; align-items:center; gap:4px;">
+                          ${n.is_stale ? `<span class="rb-news-stale">Older</span>` : ""}
+                          <span class="rb-news-src ${srcCls}">${escapeHtml(srcLabel(n.source))}</span>
+                        </span>
+                      </div>
+                    </a>
+                  `;
+                })
+                .join("")}
+            </div>
+          `;
+          if (curFoot) {
+            const newest = items[0]?.published_at ? fmtNewsAge(items[0].published_at, items[0].age_days) : "";
+            const srcPart = sourcesUsed.length ? `${sourcesUsed.join(", ")}` : "News";
+            curFoot.textContent = `${ctxLabel} — ${srcPart}${newest ? ` · Newest ${newest}` : ""}`;
+          }
         }
+
+        curBody.querySelectorAll("[data-nmode]").forEach((b) => {
+          b.addEventListener("click", () => {
+            if (b.dataset.nmode === boardState.newsMode) return;
+            boardState.newsMode = b.dataset.nmode;
+            updateCards(["news"]);
+          });
+        });
+        curBody.querySelector("#rb-news-refresh")?.addEventListener("click", () => {
+          renderNewsContent(payload, true);
+          loadNewsIfNeeded(activeSym, mode, true).then((fresh) => renderNewsContent(fresh, false));
+        });
       };
 
-      if (boardState.newsCache[activeSym]) {
-        renderNewsContent(boardState.newsCache[activeSym]);
+      const cached = boardState.newsCache[key];
+      if (cached && Date.now() - cached.fetchedAtMs < NEWS_CACHE_TTL_MS) {
+        renderNewsContent(cached.payload, false);
       } else {
         if (body.offsetHeight > 0) body.style.minHeight = `${body.offsetHeight}px`;
-        body.innerHTML = `<div class="loading-state" style="padding:20px;">Loading news for ${escapeHtml(activeSym)}…</div>`;
-        loadNewsIfNeeded(activeSym).then(renderNewsContent);
+        renderNewsContent(cached?.payload || null, true);
+        loadNewsIfNeeded(activeSym, mode, false).then((fresh) => renderNewsContent(fresh, false));
       }
       return;
     }

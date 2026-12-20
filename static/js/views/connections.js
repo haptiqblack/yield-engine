@@ -14,6 +14,7 @@ import {
   showAuthGate,
   showToast,
   state,
+  withPreservedFocus,
 } from "../app.js";
 import { enhanceLiquidGlass, openGlassSlideConfirm } from "../liquid-glass.js";
 import {
@@ -295,6 +296,92 @@ export async function renderConnections(root) {
       ` : ""}
     `;
 
+    const mp = data?.market_providers || {};
+    const fh = mp.finnhub || {};
+    const tg = mp.tiingo || {};
+    const tgNewsBadge =
+      tg.news_status === "enabled"
+        ? `<span class="badge badge-green">Power+ · News On</span>`
+        : tg.news_status === "starter_only"
+        ? `<span class="badge badge-blue">Starter · EOD/IEX</span>`
+        : tg.connected
+        ? `<span class="badge badge-gray">News Untested</span>`
+        : "";
+    const mpHtml = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Market Data &amp; News API Keys</h3>
+            <p class="page-subtitle">Optional Tiingo &amp; Finnhub keys for richer headlines, EOD fallback, and quota-safe routing</p>
+          </div>
+          <span class="badge badge-gray">Keys stored locally in SQLite</span>
+        </div>
+
+        <div class="provider-key-grid">
+          <div class="provider-key-card">
+            <div class="provider-key-head">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong>Finnhub</strong>
+                  <span class="badge ${fh.connected ? "badge-green" : "badge-gray"}">${fh.connected ? "Connected" : "Not Configured"}</span>
+                </div>
+                <div class="muted" style="font-size:12px; margin-top:2px;">Primary News Engine (60 req/min free) · Company &amp; general market headlines</div>
+              </div>
+            </div>
+            <div class="provider-quota-row">
+              <span>${fh.connected ? `Key saved: <code>${escapeHtml(fh.masked_key || "••••")}</code>` : "No key saved"}</span>
+              <span class="num muted">Safety budget: ${fh.used_min ?? 0} / ${fh.limit_min ?? 48} min</span>
+            </div>
+            <div class="provider-key-row">
+              <input type="password" id="mp-finnhub-key" autocomplete="off" placeholder="${fh.connected ? "Paste new key to replace…" : "Paste Finnhub API key…"}" />
+              <button type="button" class="btn btn-sm" id="mp-finnhub-test">Test</button>
+              <button type="button" class="btn btn-primary btn-sm" id="mp-finnhub-save">Save</button>
+              ${fh.connected ? `<button type="button" class="btn btn-danger btn-sm" id="mp-finnhub-clear">Clear</button>` : ""}
+            </div>
+            <div id="mp-finnhub-msg" class="provider-test-msg muted"></div>
+          </div>
+
+          <div class="provider-key-card">
+            <div class="provider-key-head">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong>Tiingo</strong>
+                  <span class="badge ${tg.connected ? "badge-green" : "badge-gray"}">${tg.connected ? "Connected" : "Not Configured"}</span>
+                  ${tgNewsBadge}
+                </div>
+                <div class="muted" style="font-size:12px; margin-top:2px;">Clean EOD Price Fallback &amp; Tiingo News on Power+ (50 req/hr · 1,000/day free)</div>
+              </div>
+            </div>
+            <div class="provider-quota-row">
+              <span>${tg.connected ? `Key saved: <code>${escapeHtml(tg.masked_key || "••••")}</code>` : "No key saved"}</span>
+              <span class="num muted">Budget: ${tg.used_hour ?? 0}/${tg.limit_hour ?? 40} hr · ${tg.used_day ?? 0}/${tg.limit_day ?? 800} day</span>
+            </div>
+            <div class="provider-key-row">
+              <input type="password" id="mp-tiingo-key" autocomplete="off" placeholder="${tg.connected ? "Paste new key to replace…" : "Paste Tiingo API key…"}" />
+              <button type="button" class="btn btn-sm" id="mp-tiingo-test">Test</button>
+              <button type="button" class="btn btn-primary btn-sm" id="mp-tiingo-save">Save</button>
+              ${tg.connected ? `<button type="button" class="btn btn-danger btn-sm" id="mp-tiingo-clear">Clear</button>` : ""}
+            </div>
+            <div id="mp-tiingo-msg" class="provider-test-msg muted"></div>
+          </div>
+        </div>
+
+        <div class="sync-info-box" style="margin-top:14px;">
+          <div class="sync-info-title">
+            ${IconInfoDuotone({ size: 18, color: "#8ddcdc" })}
+            <span>Smart Quota Routing (20% Safety Buffer)</span>
+          </div>
+          <ul class="sync-info-list">
+            <li><strong>Headlines:</strong> Yahoo RSS + Google News RSS + <strong>Finnhub</strong> (Company &amp; Market News) + <strong>Tiingo News</strong> (auto-enabled on Power+, auto-skipped on Starter).</li>
+            <li><strong>Live Quotes:</strong> Yahoo Finance primary; <strong>Tiingo IEX Batch</strong> rescues any missed tickers in <strong>1 single request</strong> (+ Finnhub quote secondary backup).</li>
+            <li><strong>Daily Charts, Benchmarks &amp; Backfill:</strong> Yahoo primary; <strong>Tiingo EOD</strong> provides split-adjusted daily/monthly fallback for Price &amp; MA, Watchlist 52W metrics, Month Close &amp; Performance &amp; Risk [LAB].</li>
+            <li><strong>Stock Sectors &amp; Ticker Search:</strong> <strong>Finnhub</strong> powers Watchlist symbol autocomplete and 30-day cached <code>profile2</code> sector/region enrichment in Diversification &amp; X-Ray [LAB].</li>
+            <li><strong>In-Memory Guards:</strong> Hard safety caps pause keyed calls at <strong>48/min</strong> (Finnhub) and <strong>40/hr · 800/day</strong> (Tiingo), seamlessly falling back to Yahoo/RSS without errors.</li>
+          </ul>
+        </div>
+      </div>
+    `;
+
     sectionBodyHtml = `
       <div class="card">
         <div class="card-header">
@@ -435,6 +522,7 @@ export async function renderConnections(root) {
           </div>
         </div>
       </div>
+      ${mpHtml}
     `;
   } else if (activeSection === "csv" && data) {
     const health = data.data_health;
@@ -787,7 +875,7 @@ export async function renderConnections(root) {
   const reloadConn = async () => {
     if (!isCurrent()) return;
     try {
-      await renderConnections(root);
+      await withPreservedFocus(root, () => renderConnections(root));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -963,6 +1051,88 @@ export async function renderConnections(root) {
       }
     };
   }
+
+  // --- Market Data & News API Key Listeners ---
+  const wireProviderControls = (provider, label) => {
+    const inp = root.querySelector(`#mp-${provider}-key`);
+    const testBtn = root.querySelector(`#mp-${provider}-test`);
+    const saveBtn = root.querySelector(`#mp-${provider}-save`);
+    const clearBtn = root.querySelector(`#mp-${provider}-clear`);
+    const msgEl = root.querySelector(`#mp-${provider}-msg`);
+    if (!inp || !testBtn || !saveBtn) return;
+
+    testBtn.onclick = async () => {
+      testBtn.disabled = true;
+      testBtn.textContent = "Testing…";
+      if (msgEl) {
+        msgEl.className = "provider-test-msg muted";
+        msgEl.textContent = `Testing ${label} API key…`;
+      }
+      try {
+        const res = await apiFetch("/api/connections/market-providers/test", {
+          method: "POST",
+          body: { provider, api_key: inp.value.trim() || undefined },
+        });
+        if (msgEl) {
+          msgEl.className = "provider-test-msg pos";
+          msgEl.textContent = res.message || `${label} connected.`;
+        }
+        showToast(`${label} API check succeeded.`, "success");
+        // Refresh badge/quota if testing saved key
+        if (!inp.value.trim()) await reloadConn();
+      } catch (err) {
+        if (msgEl) {
+          msgEl.className = "provider-test-msg neg";
+          msgEl.textContent = err.message;
+        }
+        showToast(err.message, "error");
+      } finally {
+        if (testBtn.isConnected) {
+          testBtn.disabled = false;
+          testBtn.textContent = "Test";
+        }
+      }
+    };
+
+    saveBtn.onclick = async () => {
+      const val = inp.value.trim();
+      if (!val) {
+        showToast(`Paste a ${label} API key before saving.`, "warn");
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
+      try {
+        const body = provider === "tiingo" ? { tiingo_api_key: val } : { finnhub_api_key: val };
+        await apiFetch("/api/connections/market-providers", { method: "PUT", body });
+        showToast(`${label} API key saved.`, "success");
+        await reloadConn();
+      } catch (err) {
+        showToast(err.message, "error");
+        if (saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save";
+        }
+      }
+    };
+
+    if (clearBtn) {
+      clearBtn.onclick = async () => {
+        clearBtn.disabled = true;
+        try {
+          const body = provider === "tiingo" ? { tiingo_api_key: "" } : { finnhub_api_key: "" };
+          await apiFetch("/api/connections/market-providers", { method: "PUT", body });
+          showToast(`${label} API key cleared.`, "info");
+          await reloadConn();
+        } catch (err) {
+          showToast(err.message, "error");
+          if (clearBtn.isConnected) clearBtn.disabled = false;
+        }
+      };
+    }
+  };
+  wireProviderControls("finnhub", "Finnhub");
+  wireProviderControls("tiingo", "Tiingo");
 
   // --- CSV Import Section Listeners ---
   const importCsvBtn = root.querySelector("#conn-import-csv-btn");

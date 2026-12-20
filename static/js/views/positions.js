@@ -255,7 +255,7 @@ export async function renderPositions(root, { reuseData = false } = {}) {
 
   const reloadPositions = async () => {
     try {
-      await renderPositions(root);
+      await withPreservedFocus(root, () => renderPositions(root));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -307,6 +307,6 @@ export async function renderPositions(root, { reuseData = false } = {}) {
   });
 
   root.querySelectorAll("tr[data-symbol]").forEach((tr) => {
-    tr.onclick = () => openPositionModal(tr.dataset.symbol, () => renderPositions(root));
+    tr.onclick = () => openPositionModal(tr.dataset.symbol, () => withPreservedFocus(root, () => renderPositions(root)));
   });
 }
