@@ -26,6 +26,14 @@ from services.parser import (
 )
 
 
+def get_effective_access_url() -> tuple[str, bool]:
+    """Return (access_url, managed_by_env), preferring SIMPLEFIN_ACCESS_URL env override."""
+    env_url = (config.SIMPLEFIN_ACCESS_URL or "").strip()
+    if env_url:
+        return env_url, True
+    return ((db.get_setting("simplefin_access_url") or "").strip(), False)
+
+
 def mask_access_url(url: str | None) -> str:
     """Mask Basic Auth credentials inside a SimpleFIN Access URL for UI display."""
     if not url:
@@ -83,14 +91,7 @@ def _validate_public_dns(hostname: str, port: int) -> None:
             ip = ipaddress.ip_address(raw_ip)
         except ValueError as exc:
             raise ValueError(f"Invalid IP address resolved for SimpleFIN host '{host}': {raw_ip}") from exc
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
+        if not ip.is_global or ip.is_multicast:
             raise ValueError(
                 f"SimpleFIN host '{host}' resolved to a disallowed non-public IP address ({raw_ip})."
             )
@@ -487,7 +488,7 @@ def sync_simplefin(
 ) -> dict[str, Any]:
     """Fetch and persist accounts, holdings, and transactions from SimpleFIN."""
     t0 = time.monotonic()
-    access_url = db.get_setting("simplefin_access_url")
+    access_url, _ = get_effective_access_url()
     if not access_url and payload_override is None:
         return {"status": "skipped", "message": "SimpleFIN not connected yet."}
 

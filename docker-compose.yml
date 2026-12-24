@@ -30,5 +30,9 @@ services:
       # Recommended first-boot credentials (if omitted on non-loopback binds, a one-time SETUP_TOKEN is printed in logs):
       # - AUTH_USERNAME=admin
       # - AUTH_PASSWORD=change-me-please
+      # Optional env-var overrides so external credentials never reside in SQLite or backups:
+      # - SIMPLEFIN_ACCESS_URL=https://user:pass@beta-bridge.simplefin.org/simplefin
+      # - TIINGO_API_KEY=your-tiingo-key
+      # - FINNHUB_API_KEY=your-finnhub-key
     volumes:
       - ./data:/app/data

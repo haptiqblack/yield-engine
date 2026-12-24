@@ -11,7 +11,7 @@ import config
 import db
 from services import market_data
 from services.market_data import _add_months, _shift_business_day
-from services.simplefin import mask_access_url
+from services.simplefin import get_effective_access_url, mask_access_url
 
 SLEEVE_OPTIONS: list[str] = [
     "Monthly Income",
@@ -2757,7 +2757,7 @@ def get_ledger(filters: dict[str, Any]) -> dict[str, Any]:
 
 def get_connections() -> dict[str, Any]:
     settings = db.get_all_settings()
-    access_url = settings.get("simplefin_access_url") or ""
+    access_url, sf_managed_by_env = get_effective_access_url()
     schedule_enabled = settings.get("schedule_enabled", "true").lower() == "true"
     weekdays_only = settings.get("schedule_weekdays_only", "true").lower() == "true"
     schedule_times = config.parse_schedule_times(
@@ -2817,6 +2817,7 @@ def get_connections() -> dict[str, Any]:
     return {
         "simplefin": {
             "connected": bool(access_url),
+            "managed_by_env": sf_managed_by_env,
             "masked_url": mask_access_url(access_url),
             "available_accounts": available_sf,
             "selected_accounts": selected_sf,

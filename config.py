@@ -31,6 +31,22 @@ TLS_KEY_FILE = os.environ.get("TLS_KEY_FILE", "").strip()
 ALLOW_UNAUTHENTICATED_REMOTE = os.environ.get("ALLOW_UNAUTHENTICATED_REMOTE", "false").strip().lower() in ("1", "true", "yes")
 AUTH_SETUP_TOKEN = os.environ.get("AUTH_SETUP_TOKEN", "").strip()
 
+# Optional environment overrides so sensitive credentials never need to reside in SQLite/backups.
+SIMPLEFIN_ACCESS_URL = os.environ.get("SIMPLEFIN_ACCESS_URL", "").strip()
+TIINGO_API_KEY = os.environ.get("TIINGO_API_KEY", "").strip()
+FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "").strip()
+
+
+def restrict_file_permissions(path: Path, mode: int = 0o600) -> None:
+    """Apply restrictive POSIX permissions (no-op on Windows or if filesystem disallows chmod)."""
+    if os.name == "nt":
+        return
+    try:
+        if path.exists():
+            os.chmod(path, mode)
+    except OSError:
+        pass
+
 _DEFAULT_SIMPLEFIN_ALLOWED_HOSTS = "beta-bridge.simplefin.org,bridge.simplefin.org,.simplefin.org"
 
 

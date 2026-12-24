@@ -108,6 +108,9 @@ Yield Engine can be configured via environment variables (for example in `docker
 | `AUTH_SETUP_TOKEN` | _(empty)_ | Optional explicit setup token for first-boot UI setup on non-loopback binds (auto-generated and logged if unset). |
 | `ALLOW_UNAUTHENTICATED_REMOTE` | `false` | Escape hatch to allow unlocked access on non-loopback binds (not recommended). |
 | `SIMPLEFIN_ALLOWED_HOSTS` | `beta-bridge.simplefin.org,bridge.simplefin.org,.simplefin.org` | Comma-separated HTTPS hostnames/suffixes permitted for SimpleFIN claim and Access URLs. |
+| `SIMPLEFIN_ACCESS_URL` | _(empty)_ | Optional env override for SimpleFIN Access URL (kept out of SQLite and backups). |
+| `TIINGO_API_KEY` | _(empty)_ | Optional env override for Tiingo API key (kept out of SQLite and backups). |
+| `FINNHUB_API_KEY` | _(empty)_ | Optional env override for Finnhub API key (kept out of SQLite and backups). |
 
 ---
 
@@ -132,7 +135,7 @@ When exposing Yield Engine beyond localhost, always serve it over HTTPS so sessi
 ## Automated Database Backups & Data Privacy
 
 - **Daily Pre-Sync Snapshots:** Yield Engine creates an online, WAL-safe SQLite snapshot (`sqlite3.Connection.backup()`) in `data/backups/` once per US Eastern day on startup and prior to SimpleFIN syncs.
-- **In-App Management:** Use **Connections → Automated Database Backups** to run **Backup Now**, configure snapshot retention (`Keep last N snapshots`, default `14`), **Download** a snapshot, or **Restore** an earlier snapshot (a `pre_restore` safety backup is automatically saved first).
+- **In-App Management:** Use **Connections → Automated Database Backups** to run **Backup Now**, configure snapshot retention (`Keep last N snapshots`, default `14`), **Download** a scrubbed snapshot (stored credentials and active sessions are stripped and `VACUUM`ed out by default; append `?include_secrets=1` for a raw DR export), or **Restore** an earlier snapshot (a `pre_restore` safety backup is automatically saved first and active sessions are cleared).
 - **Git Hygiene:** `.gitignore` strictly excludes `data/`, `*.db`, `*.db-*`, `*.sqlite*`, `*.csv`, `.env*`, and certificate/key files (`*.pem`, `*.key`, `*.crt`), and `backup_to_github.bat` performs a pre-commit audit so personal financial data stays local.
 
 ---

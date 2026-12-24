@@ -395,8 +395,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raw_fn = path[len("/api/backups/") : -len("/download")].strip("/")
                 fn = urllib.parse.unquote(raw_fn)
                 target = backups.resolve_backup_path(fn)
+                include_secrets = q.get("include_secrets") in ("1", "true", "yes")
+                payload_bytes = backups.read_backup_bytes(fn, include_secrets=include_secrets)
                 self._send_bytes(
-                    target.read_bytes(),
+                    payload_bytes,
                     "application/x-sqlite3",
                     status=200,
                     extra_headers={

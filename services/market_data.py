@@ -864,11 +864,21 @@ def _record_provider_call(provider: str) -> None:
         kept.append(now_ts)
 
 
+def _is_provider_key_env(provider: str) -> bool:
+    if provider == "tiingo":
+        return bool((config.TIINGO_API_KEY or "").strip())
+    if provider == "finnhub":
+        return bool((config.FINNHUB_API_KEY or "").strip())
+    return False
+
+
 def _get_provider_key(provider: str) -> str:
     if provider == "tiingo":
-        return (db.get_setting("tiingo_api_key", "") or "").strip()
+        env_k = (config.TIINGO_API_KEY or "").strip()
+        return env_k if env_k else (db.get_setting("tiingo_api_key", "") or "").strip()
     if provider == "finnhub":
-        return (db.get_setting("finnhub_api_key", "") or "").strip()
+        env_k = (config.FINNHUB_API_KEY or "").strip()
+        return env_k if env_k else (db.get_setting("finnhub_api_key", "") or "").strip()
     return ""
 
 
@@ -895,6 +905,7 @@ def get_api_providers_status() -> dict[str, Any]:
     return {
         "tiingo": {
             "connected": bool(tiingo_raw),
+            "managed_by_env": _is_provider_key_env("tiingo"),
             "masked_key": _mask_api_key(tiingo_raw),
             "news_status": t_news_status,
             "used_hour": t_used_hr,
@@ -904,6 +915,7 @@ def get_api_providers_status() -> dict[str, Any]:
         },
         "finnhub": {
             "connected": bool(finnhub_raw),
+            "managed_by_env": _is_provider_key_env("finnhub"),
             "masked_key": _mask_api_key(finnhub_raw),
             "used_min": len(f_calls),
             "limit_min": FINNHUB_MAX_PER_MIN,

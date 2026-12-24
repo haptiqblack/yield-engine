@@ -278,6 +278,10 @@ def init_db() -> None:
         if "user_id" not in sess_cols:
             conn.execute("ALTER TABLE auth_sessions ADD COLUMN user_id INTEGER")
 
+    config.restrict_file_permissions(config.DB_PATH, 0o600)
+    for suffix in ("-wal", "-shm"):
+        config.restrict_file_permissions(Path(f"{config.DB_PATH}{suffix}"), 0o600)
+
 
 def get_setting(key: str, default: str | None = None) -> str | None:
     with get_conn() as conn:

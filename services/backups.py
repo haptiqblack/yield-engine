@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ import config
 import db
 
 _FILENAME_RE = re.compile(r"^portfolio_([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{6})_([a-z0-9_]+)\.db$")
+SENSITIVE_SETTING_KEYS = ("simplefin_access_url", "tiingo_api_key", "finnhub_api_key")
 DEFAULT_RETAIN_COUNT = 14
 MIN_RETAIN_COUNT = 1
 MAX_RETAIN_COUNT = 90
@@ -21,6 +24,7 @@ MAX_RETAIN_COUNT = 90
 def get_backup_dir() -> Path:
     d = config.DATA_DIR / "backups"
     d.mkdir(parents=True, exist_ok=True)
+    config.restrict_file_permissions(d, 0o700)
     return d
 
 
@@ -138,6 +142,7 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
             finally:
                 dst_conn.close()
         os.replace(tmp_path, final_path)
+        config.restrict_file_permissions(final_path, 0o600)
     except Exception:
         if tmp_path.exists():
             try:
@@ -192,6 +197,36 @@ def resolve_backup_path(filename: str) -> Path:
     if not target.exists() or not target.is_file():
         raise KeyError("Backup file not found.")
     return target
+
+
+def read_backup_bytes(filename: str, *, include_secrets: bool = False) -> bytes:
+    """Return backup SQLite bytes, scrubbing credentials and sessions by default."""
+    target = resolve_backup_path(filename)
+    if include_secrets:
+        return target.read_bytes()
+
+    with tempfile.TemporaryDirectory(prefix="ye_bak_scrub_") as tmp_dir:
+        scrubbed_path = Path(tmp_dir) / "scrubbed.db"
+        shutil.copy2(target, scrubbed_path)
+        conn = sqlite3.connect(str(scrubbed_path), timeout=20.0)
+        try:
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "settings" in tables:
+                placeholders = ",".join("?" for _ in SENSITIVE_SETTING_KEYS)
+                conn.execute(
+                    f"DELETE FROM settings WHERE key IN ({placeholders})",
+                    SENSITIVE_SETTING_KEYS,
+                )
+            if "auth_sessions" in tables:
+                conn.execute("DELETE FROM auth_sessions")
+            conn.commit()
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+        return scrubbed_path.read_bytes()
 
 
 def delete_backup(filename: str) -> None:
