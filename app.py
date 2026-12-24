@@ -8,9 +8,11 @@ import io
 import ipaddress
 import json
 import mimetypes
+import os
 import re
 import ssl
 import sys
+import traceback
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,12 +57,39 @@ def _get_asset_version() -> str:
     return ver
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "manifest-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self'"
+)
+
+
+def _sanitize_csv_cell(val: Any) -> Any:
+    """Neutralize spreadsheet formula injection in string cells without altering numbers."""
+    if val is None or isinstance(val, (int, float, bool)):
+        return val
+    s = str(val)
+    if s and (s[0] in _CSV_FORMULA_PREFIXES or s.lstrip(" \t\r\n").startswith(("=", "+", "-", "@"))):
+        return f"'{s}"
+    return s
+
+
 def _build_csv_response(headers: list[str], rows: list[list[Any]]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(headers)
+    writer.writerow([_sanitize_csv_cell(h) for h in headers])
     for r in rows:
-        writer.writerow(r)
+        writer.writerow([_sanitize_csv_cell(c) for c in r])
     return buf.getvalue().encode("utf-8-sig")
 
 
@@ -76,8 +105,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         if self._is_https_request():
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    def _send_internal_error(self, exc: Exception) -> None:
+        sys.stderr.write(f"[HTTP 500] {self.command} {self.path}: {exc!r}\n")
+        traceback.print_exc(file=sys.stderr)
+        self._send_json({"error": "Internal server error."}, status=500)
 
     def _send_json(self, payload: Any, status: int = 200, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, default=str).encode("utf-8")
@@ -92,30 +127,92 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _is_trusted_proxy(self) -> bool:
-        mode = config.TRUST_PROXY
-        if mode == "true":
-            return True
-        if mode == "false":
-            return False
-        raw_ip = str(self.client_address[0] if self.client_address else "127.0.0.1")
+    def _ip_in_networks(
+        self,
+        raw_ip: str,
+        networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+    ) -> bool:
         try:
             addr = ipaddress.ip_address(raw_ip)
-            return addr.is_loopback or addr.is_private
         except ValueError:
             return False
+        return any(addr in net for net in networks)
+
+    def _is_trusted_proxy(self) -> bool:
+        raw_ip = str(self.client_address[0] if self.client_address else "127.0.0.1")
+        if config.TRUSTED_PROXY_NETWORKS:
+            return self._ip_in_networks(raw_ip, config.TRUSTED_PROXY_NETWORKS)
+        mode = config.TRUST_PROXY
+        if mode == "false":
+            return False
+        if mode == "true":
+            return True
+        if mode == "auto":
+            try:
+                return ipaddress.ip_address(raw_ip).is_loopback
+            except ValueError:
+                return False
+        return False
+
+    def _allowed_request_hosts(self) -> set[str]:
+        allowed: set[str] = set()
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host:
+            allowed.add(host)
+        if self._is_trusted_proxy():
+            xfh = (self.headers.get("X-Forwarded-Host") or "").strip().lower()
+            parts = [p.strip() for p in xfh.split(",") if p.strip()]
+            if parts:
+                allowed.add(parts[-1])
+        return allowed
+
+    def _check_csrf(self) -> bool:
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            self._send_json({"error": "Cross-site request blocked."}, status=403)
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            parsed = urllib.parse.urlparse(origin)
+            origin_host = parsed.netloc.lower()
+            if not origin_host or origin_host not in self._allowed_request_hosts():
+                self._send_json({"error": "Cross-origin request blocked."}, status=403)
+                return False
+        return True
 
     def _client_ip(self) -> str:
         raw_ip = str(self.client_address[0] if self.client_address else "127.0.0.1")
         if self._is_trusted_proxy():
             cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
             if cf_ip:
-                return cf_ip
+                try:
+                    ipaddress.ip_address(cf_ip)
+                    return cf_ip
+                except ValueError:
+                    pass
             xff = (self.headers.get("X-Forwarded-For") or "").strip()
             if xff:
-                first = xff.split(",")[0].strip()
-                if first:
-                    return first
+                valid_ips: list[str] = []
+                for part in xff.split(","):
+                    cand = part.strip()
+                    if not cand:
+                        continue
+                    try:
+                        ipaddress.ip_address(cand)
+                        valid_ips.append(cand)
+                    except ValueError:
+                        continue
+                if valid_ips:
+                    for cand in reversed(valid_ips):
+                        if config.TRUSTED_PROXY_NETWORKS:
+                            if not self._ip_in_networks(cand, config.TRUSTED_PROXY_NETWORKS):
+                                return cand
+                        elif config.TRUST_PROXY == "auto":
+                            if not ipaddress.ip_address(cand).is_loopback:
+                                return cand
+                        else:
+                            return cand
+                    return valid_ips[0]
         return raw_ip
 
     def _is_https_request(self) -> bool:
@@ -125,7 +222,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return True
         if self._is_trusted_proxy():
             proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
-            if "https" in [p.strip() for p in proto.split(",")]:
+            parts = [p.strip() for p in proto.split(",") if p.strip()]
+            if parts and parts[-1] == "https":
                 return True
             if (self.headers.get("X-Forwarded-Ssl") or "").strip().lower() == "on":
                 return True
@@ -141,6 +239,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _current_session(self) -> dict[str, Any] | None:
         if not auth.is_auth_enabled():
+            if auth.is_remote_setup_required():
+                return None
             return {"user_id": None, "username": None, "display_name": "", "role": "admin", "avatar_data": ""}
         return auth.validate_session(self._session_token())
 
@@ -148,6 +248,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         sess = self._current_session()
         if sess is not None:
             return sess
+        if auth.is_remote_setup_required():
+            self._send_json(
+                {
+                    "error": "Initial admin setup required.",
+                    "auth_required": True,
+                    "setup_required": True,
+                    "setup_token_required": True,
+                },
+                status=401,
+            )
+            return None
         self._send_json(
             {"error": "Authentication required", "auth_required": True},
             status=401,
@@ -183,6 +294,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return {}
         if length > 25 * 1024 * 1024:
             raise ValueError("Request payload too large (max 25 MB).")
+        raw_ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if raw_ct != "application/json":
+            raise ValueError("Content-Type must be application/json.")
         raw = self.rfile.read(length).decode("utf-8")
         if not raw.strip():
             return {}
@@ -295,15 +409,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/sync-status":
                 last_sf = db.get_setting("last_sync_at")
                 last_mkt = db.get_setting("last_market_sync_at")
-                raw_warns = db.get_setting("simplefin_last_errors", "[]")
+                raw_warns = db.get_setting("simplefin_last_warnings", "{}")
                 try:
-                    warns = json.loads(raw_warns or "[]")
+                    warn_obj = json.loads(raw_warns or "{}")
+                    relevant_warns = warn_obj.get("relevant") or [] if isinstance(warn_obj, dict) else []
                 except Exception:
-                    warns = []
+                    relevant_warns = []
                 self._send_json({
                     "last_sync": last_sf,
                     "last_market_sync": last_mkt,
-                    "has_relevant_warnings": bool(warns),
+                    "has_relevant_warnings": bool(relevant_warns),
                 })
                 return
 
@@ -500,7 +615,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._send_internal_error(exc)
 
     def _handle_export(self, view: str, q: dict[str, str]) -> None:
         today_s = config.now_eastern().date().isoformat()
@@ -593,6 +708,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         try:
+            if path.startswith("/api/") and not self._check_csrf():
+                return
             body = self._read_json_body()
             is_https = self._is_https_request()
 
@@ -605,11 +722,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 password = str(body.get("password") or "")
                 display_name = str(body.get("display_name") or "")
                 avatar_data = str(body.get("avatar_data") or "")
+                setup_token = str(body.get("setup_token") or "")
                 created = auth.setup_auth(
                     username,
                     password,
                     display_name=display_name,
                     avatar_data=avatar_data,
+                    setup_token=setup_token,
+                    client_ip=self._client_ip(),
                 )
                 tok, max_age = auth.create_session(
                     created["username"],
@@ -749,11 +869,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raw_fn = path[len("/api/backups/") : -len("/restore")].strip("/")
                 fn = urllib.parse.unquote(raw_fn)
                 res = backups.restore_backup(fn)
-                self._send_json({
-                    **res,
-                    "backups": backups.list_backups(),
-                    "settings": backups.get_backup_settings(),
-                })
+                auth_status = self._auth_status_payload(None)
+                extra_headers = (
+                    {"Set-Cookie": auth.build_clear_cookie(is_https=is_https)}
+                    if (auth.is_auth_enabled() or auth.is_remote_setup_required())
+                    else None
+                )
+                self._send_json(
+                    {
+                        **res,
+                        "auth": auth_status,
+                        "backups": backups.list_backups(),
+                        "settings": backups.get_backup_settings(),
+                    },
+                    extra_headers=extra_headers,
+                )
                 return
 
             if path == "/api/transactions":
@@ -762,7 +892,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             if path == "/api/connections/simplefin/claim":
                 token = str(body.get("setup_token") or "")
-                res = simplefin.claim_setup_token(token)
+                try:
+                    res = simplefin.claim_setup_token(token)
+                except RuntimeError as exc:
+                    self._send_json({"error": str(exc)}, status=502)
+                    return
                 if body.get("auto_sync", True):
                     res["sync"] = scheduler.run_sync(mode="all")
                 self._send_json(res)
@@ -774,7 +908,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid sync mode.")
                 discover_all = bool(body.get("discover_all", False))
                 res = scheduler.run_sync(mode=mode, discover_all=discover_all)
-                self._send_json(res)
+                sync_status = res.get("status")
+                if sync_status == "busy":
+                    self._send_json(
+                        {**res, "error": res.get("message") or "A sync is already running."},
+                        status=409,
+                    )
+                elif sync_status == "error":
+                    self._send_json(
+                        {**res, "error": res.get("message") or "Sync failed."},
+                        status=502,
+                    )
+                else:
+                    self._send_json(res)
                 return
 
             if path == "/api/import/csv":
@@ -875,7 +1021,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._send_internal_error(exc)
 
     def _handle_create_transaction(self, body: dict[str, Any]) -> None:
         date_str = str(body.get("date") or config.now_eastern().date().isoformat())[:10]
@@ -939,6 +1085,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         try:
+            if path.startswith("/api/") and not self._check_csrf():
+                return
             sess = self._require_auth()
             if sess is None:
                 return
@@ -1245,11 +1393,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._send_internal_error(exc)
 
     def do_DELETE(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         try:
+            if path.startswith("/api/") and not self._check_csrf():
+                return
             admin_sess = self._require_admin() if path.startswith("/api/") else None
             if path.startswith("/api/") and admin_sess is None:
                 return
@@ -1304,11 +1454,54 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._send_internal_error(exc)
+
+
+def _check_data_dir_writable() -> None:
+    """Fail fast with clear chown/user guidance if DATA_DIR or DB file is not writable."""
+    data_dir = config.DATA_DIR
+    uid_info = ""
+    chown_hint = "chown -R 1000:1000 ./data"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        uid, gid = os.getuid(), os.getgid()
+        uid_info = f" (running as UID:GID {uid}:{gid})"
+        chown_hint = f"chown -R {uid}:{gid} {data_dir}"
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        msg = (
+            f"[Startup] Cannot create data directory '{data_dir}'{uid_info}: {exc}. "
+            f"Fix permissions (e.g. '{chown_hint}') or set matching Docker 'user:' (e.g. \"99:100\" on Unraid)."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        raise PermissionError(msg) from exc
+
+    if not os.access(data_dir, os.W_OK | os.X_OK):
+        msg = (
+            f"[Startup] Data directory '{data_dir}' is not writable{uid_info}. "
+            f"Fix permissions (e.g. '{chown_hint}') or set matching Docker 'user:' (e.g. \"99:100\" on Unraid)."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        raise PermissionError(msg)
+
+    if config.DB_PATH.exists() and not os.access(config.DB_PATH, os.W_OK):
+        msg = (
+            f"[Startup] Database file '{config.DB_PATH}' is not writable{uid_info}. "
+            f"Fix permissions (e.g. '{chown_hint}') or set matching Docker 'user:' (e.g. \"99:100\" on Unraid)."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        raise PermissionError(msg)
 
 
 def bootstrap() -> None:
     """Initialize SQLite schema and seed from Sure snapshot if empty."""
+    _check_data_dir_writable()
+    if config.TRUST_PROXY == "auto" and not config.TRUSTED_PROXY_NETWORKS:
+        print(
+            "[Config] TRUST_PROXY=auto now trusts loopback only. "
+            "Set TRUSTED_PROXIES=<proxy-ip-or-cidr> if running behind a reverse proxy.",
+            flush=True,
+        )
     db.init_db()
     auth.migrate_legacy_auth_if_needed()
     auth.bootstrap_auth_from_env()

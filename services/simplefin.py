@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +41,105 @@ def mask_access_url(url: str | None) -> str:
         return "***"
 
 
+def _host_is_allowed(hostname: str) -> bool:
+    """Check hostname against SIMPLEFIN_ALLOWED_HOSTS patterns."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    for pattern in config.SIMPLEFIN_ALLOWED_HOSTS:
+        pat = pattern.strip().lower().rstrip(".")
+        if not pat:
+            continue
+        if pat.startswith("."):
+            suffix = pat[1:]
+            if host == suffix or host.endswith(pat):
+                return True
+        elif host == pat:
+            return True
+    return False
+
+
+def _validate_public_dns(hostname: str, port: int) -> None:
+    """Resolve hostname and ensure every returned address is globally routable."""
+    host = (hostname or "").strip().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(f"SimpleFIN host '{host}' must be a hostname, not an IP address literal.")
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise RuntimeError(f"DNS lookup failed for SimpleFIN host '{host}': {exc}") from exc
+    if not infos:
+        raise RuntimeError(f"No DNS records found for SimpleFIN host '{host}'.")
+
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise ValueError(f"Invalid IP address resolved for SimpleFIN host '{host}': {raw_ip}") from exc
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError(
+                f"SimpleFIN host '{host}' resolved to a disallowed non-public IP address ({raw_ip})."
+            )
+
+
+def validate_simplefin_url(
+    url: str,
+    *,
+    label: str = "SimpleFIN URL",
+    check_dns: bool = True,
+) -> urllib.parse.ParseResult:
+    """Validate that a SimpleFIN URL uses HTTPS, an allowlisted host, and public DNS."""
+    clean = (url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(f"{label} must use https:// with a valid hostname.")
+    if not _host_is_allowed(parsed.hostname):
+        raise ValueError(
+            f"{label} host '{parsed.hostname}' is not in SIMPLEFIN_ALLOWED_HOSTS."
+        )
+    if check_dns:
+        _validate_public_dns(parsed.hostname, parsed.port or 443)
+    return parsed
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects during one-time SimpleFIN claim token exchange."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Redirects are not allowed for SimpleFIN claim requests.",
+            headers,
+            fp,
+        )
+
+
+class _SafeSimplefinRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow up to 2 redirects only to validated HTTPS allowlisted SimpleFIN hosts."""
+
+    max_redirections = 2
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        validate_simplefin_url(resolved, label="SimpleFIN redirect URL", check_dns=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def decode_setup_token(setup_token: str) -> str:
     """Base64-decode a SimpleFIN Setup Token into its claim URL."""
     token = "".join(setup_token.strip().split())
@@ -52,15 +153,14 @@ def decode_setup_token(setup_token: str) -> str:
     except Exception as exc:
         raise ValueError(f"Invalid Base64 SimpleFIN setup token: {exc}") from exc
 
-    parsed = urllib.parse.urlparse(claim_url)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("Decoded SimpleFIN claim URL must use https://.")
+    validate_simplefin_url(claim_url, label="Decoded SimpleFIN claim URL", check_dns=False)
     return claim_url
 
 
 def claim_setup_token(setup_token: str) -> dict[str, Any]:
     """Exchange a one-time SimpleFIN Setup Token for a persistent Access URL."""
     claim_url = decode_setup_token(setup_token)
+    validate_simplefin_url(claim_url, label="SimpleFIN claim URL", check_dns=True)
     req = urllib.request.Request(
         claim_url,
         data=b"",
@@ -70,8 +170,9 @@ def claim_setup_token(setup_token: str) -> dict[str, Any]:
             "Content-Length": "0",
         },
     )
+    opener = urllib.request.build_opener(_NoRedirectHandler)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with opener.open(req, timeout=20) as resp:
             body = resp.read().decode("utf-8").strip()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="ignore")[:300]
@@ -79,13 +180,13 @@ def claim_setup_token(setup_token: str) -> dict[str, Any]:
             raise ValueError(
                 "SimpleFIN claim token expired or already claimed (HTTP 403). Please generate a fresh Setup Token."
             ) from exc
+        if 300 <= exc.code < 400:
+            raise ValueError("SimpleFIN claim endpoint returned a disallowed redirect.") from exc
         raise RuntimeError(f"SimpleFIN claim failed (HTTP {exc.code}): {detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Network error contacting SimpleFIN: {exc.reason}") from exc
 
-    parsed_access = urllib.parse.urlparse(body)
-    if parsed_access.scheme not in ("https", "http") or not parsed_access.netloc:
-        raise RuntimeError(f"Unexpected SimpleFIN claim response: {body[:120]}")
+    validate_simplefin_url(body, label="SimpleFIN Access URL", check_dns=True)
 
     db.set_setting("simplefin_access_url", body)
     db.log_sync_event(
@@ -106,11 +207,9 @@ def fetch_simplefin_accounts(
     retries: int = 1,
 ) -> dict[str, Any]:
     """Query SimpleFIN /accounts using explicit Basic Auth header."""
-    parsed = urllib.parse.urlparse(access_url.strip())
-    if not parsed.scheme or not parsed.hostname:
-        raise ValueError("Invalid SimpleFIN Access URL.")
+    parsed = validate_simplefin_url(access_url.strip(), label="SimpleFIN Access URL", check_dns=True)
 
-    host = parsed.hostname
+    host = parsed.hostname or ""
     if parsed.port:
         host = f"{host}:{parsed.port}"
     base_path = parsed.path.rstrip("/")
@@ -141,9 +240,10 @@ def fetch_simplefin_accounts(
             "User-Agent": "YieldEngine/1.0",
         },
     )
+    opener = urllib.request.build_opener(_SafeSimplefinRedirectHandler)
     for attempt in range(retries + 1):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw)
         except urllib.error.HTTPError as exc:

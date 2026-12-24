@@ -3210,6 +3210,17 @@ body.auth-locked .mobile-sheet-backdrop {
   display: none;
 }
 
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-form.hidden,
+.auth-forgot-note.hidden {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

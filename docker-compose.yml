@@ -4,19 +4,30 @@ services:
     image: yield-engine:latest
     container_name: yield-engine
     restart: unless-stopped
+    # Unraid default is nobody:users (99:100); image defaults to non-root UID 1000:1000:
+    # user: "99:100"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     ports:
-      - "8420:8420"
+      # Loopback-only by default. For LAN / Unraid access, change to "8420:8420" and configure Access Lock:
+      - "127.0.0.1:8420:8420"
     environment:
       - HOST=0.0.0.0
       - PORT=8420
       - DATA_DIR=/app/data
-      - TRUST_PROXY=auto
+      - TRUST_PROXY=false
+      # Setting TRUSTED_PROXIES automatically enables allowlist proxy trust (even if TRUST_PROXY=false):
+      # - TRUSTED_PROXIES=127.0.0.1,172.17.0.1
       # Set true if behind HTTPS proxy that does not forward X-Forwarded-Proto: https:
       # - FORCE_SECURE_COOKIE=true
       # Optional direct TLS termination inside container:
       # - TLS_CERT_FILE=/app/certs/fullchain.pem
       # - TLS_KEY_FILE=/app/certs/privkey.pem
-      # Optional first-boot credentials (or configure in UI under Connections -> Security & Access Lock):
+      # Recommended first-boot credentials (if omitted on non-loopback binds, a one-time SETUP_TOKEN is printed in logs):
       # - AUTH_USERNAME=admin
       # - AUTH_PASSWORD=change-me-please
     volumes:

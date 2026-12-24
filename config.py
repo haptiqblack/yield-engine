@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+try:
+    _EASTERN_ZONEINFO: tzinfo | None = ZoneInfo("America/New_York")
+except Exception:
+    _EASTERN_ZONEINFO = None
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data")))
@@ -15,10 +22,59 @@ STATIC_DIR = BASE_DIR / "static"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8420"))
 
-TRUST_PROXY = os.environ.get("TRUST_PROXY", "auto").strip().lower()
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "false").strip().lower()
+TRUSTED_PROXIES_RAW = os.environ.get("TRUSTED_PROXIES", "").strip()
 FORCE_SECURE_COOKIE = os.environ.get("FORCE_SECURE_COOKIE", "false").strip().lower() in ("1", "true", "yes")
 TLS_CERT_FILE = os.environ.get("TLS_CERT_FILE", "").strip()
 TLS_KEY_FILE = os.environ.get("TLS_KEY_FILE", "").strip()
+
+ALLOW_UNAUTHENTICATED_REMOTE = os.environ.get("ALLOW_UNAUTHENTICATED_REMOTE", "false").strip().lower() in ("1", "true", "yes")
+AUTH_SETUP_TOKEN = os.environ.get("AUTH_SETUP_TOKEN", "").strip()
+
+_DEFAULT_SIMPLEFIN_ALLOWED_HOSTS = "beta-bridge.simplefin.org,bridge.simplefin.org,.simplefin.org"
+
+
+def parse_trusted_proxies(
+    raw: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Parse comma-separated proxy IP addresses or CIDRs into network objects."""
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in (raw or "").split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            print(f"[Config] Ignoring invalid TRUSTED_PROXIES entry: {entry!r}", flush=True)
+    return tuple(nets)
+
+
+def parse_allowed_hosts(raw: str) -> tuple[str, ...]:
+    """Parse comma-separated hostnames or leading-dot domain suffixes."""
+    hosts: list[str] = []
+    for item in (raw or "").split(","):
+        entry = item.strip().lower().rstrip(".")
+        if entry and entry not in hosts:
+            hosts.append(entry)
+    return tuple(hosts)
+
+
+def is_loopback_host(host: str | None = None) -> bool:
+    """Return True if host refers strictly to a loopback interface."""
+    h = (HOST if host is None else host).strip().lower()
+    if h in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+TRUSTED_PROXY_NETWORKS = parse_trusted_proxies(TRUSTED_PROXIES_RAW)
+SIMPLEFIN_ALLOWED_HOSTS = parse_allowed_hosts(
+    os.environ.get("SIMPLEFIN_ALLOWED_HOSTS", _DEFAULT_SIMPLEFIN_ALLOWED_HOSTS)
+)
 
 DEFAULT_ACCOUNT_ID = "default-account"
 DEFAULT_SCHEDULE_TIMES = ["16:30"]  # 16:30 ET (30m after US equity market close)
@@ -50,8 +106,10 @@ def is_us_eastern_dst(utc_dt: datetime) -> bool:
     return dst_start_utc <= utc_naive < dst_end_utc
 
 
-def eastern_tz(utc_dt: datetime | None = None) -> timezone:
-    """Return fixed-offset tzinfo (EDT -04:00 or EST -05:00) for given UTC time."""
+def eastern_tz(utc_dt: datetime | None = None) -> tzinfo:
+    """Return IANA America/New_York tzinfo when available, else pure-Python EDT/EST offset."""
+    if _EASTERN_ZONEINFO is not None:
+        return _EASTERN_ZONEINFO
     ref = utc_dt or datetime.now(timezone.utc)
     offset_hours = -4 if is_us_eastern_dst(ref) else -5
     return timezone(timedelta(hours=offset_hours), name="EDT" if offset_hours == -4 else "EST")
@@ -117,10 +175,13 @@ def next_scheduled_run(
         for hhmm in times:
             hh, mm = (int(x) for x in hhmm.split(":"))
             naive_cand = datetime.combine(candidate_date, time(hh, mm))
-            # Convert Eastern wall-clock to UTC using DST check around that date
-            approx_utc = naive_cand + timedelta(hours=5)
-            tz = eastern_tz(approx_utc.replace(tzinfo=timezone.utc))
-            et_cand = naive_cand.replace(tzinfo=tz)
+            if _EASTERN_ZONEINFO is not None:
+                et_cand = naive_cand.replace(tzinfo=_EASTERN_ZONEINFO)
+            else:
+                # Convert Eastern wall-clock to UTC using DST check around that date
+                approx_utc = naive_cand + timedelta(hours=5)
+                tz = eastern_tz(approx_utc.replace(tzinfo=timezone.utc))
+                et_cand = naive_cand.replace(tzinfo=tz)
             utc_cand = et_cand.astimezone(timezone.utc)
             if utc_cand > u:
                 return utc_cand

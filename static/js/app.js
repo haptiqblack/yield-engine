@@ -520,10 +520,31 @@ export function showToast(message, variant = "info") {
   }, 4320);
 }
 
+export function showSyncToast(res, fallbackMsg = "Sync finished.") {
+  const sfMsg = String(res?.results?.simplefin?.message || "").trim();
+  const qMsg = String(res?.results?.market_data?.message || "").trim();
+  const parts = [];
+  if (sfMsg) parts.push(sfMsg);
+  if (qMsg && !parts.includes(qMsg)) parts.push(qMsg);
+  const msg = parts.join("; ") || String(res?.message || "").trim() || fallbackMsg;
+  const st = String(res?.status || "").toLowerCase();
+  const variant = st === "error"
+    ? "error"
+    : (st === "partial" || st === "warning" || st === "busy")
+      ? "warn"
+      : "success";
+  showToast(msg, variant);
+}
+
 export async function apiFetch(url, options = {}) {
   const opts = { ...options };
+  const method = String(opts.method || "GET").toUpperCase();
+  opts.headers = { ...(opts.headers || {}) };
+  if (method === "POST" || method === "PUT" || method === "DELETE") {
+    opts.headers["X-Requested-With"] = "YieldEngine";
+  }
   if (opts.body && typeof opts.body !== "string") {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(opts.body);
   }
   const resp = await fetch(url, opts);
@@ -536,9 +557,20 @@ export async function apiFetch(url, options = {}) {
   }
   if (!resp.ok) {
     if (resp.status === 401 && data?.auth_required) {
-      state.auth = { ...state.auth, enabled: true, authenticated: false };
+      const setupReq = Boolean(data?.setup_required);
+      state.auth = {
+        ...state.auth,
+        enabled: !setupReq,
+        authenticated: false,
+        setup_required: setupReq,
+        setup_token_required: Boolean(data?.setup_token_required),
+      };
       updateAuthUI();
-      showAuthGate("Session expired or signed out. Please sign in to continue.");
+      showAuthGate(
+        setupReq
+          ? ""
+          : "Session expired or signed out. Please sign in to continue."
+      );
     }
     throw new Error(data?.error || `HTTP ${resp.status}`);
   }
@@ -1778,32 +1810,64 @@ export function showAuthGate(message = "") {
   hideTooltip();
   closeModal();
   const gate = document.getElementById("auth-gate");
+  const subtitleEl = document.getElementById("auth-gate-subtitle");
+  const loginForm = document.getElementById("auth-login-form");
+  const setupForm = document.getElementById("auth-setup-form");
+  const forgotNote = document.getElementById("auth-forgot-note");
   const errEl = document.getElementById("auth-error");
+  const setupErrEl = document.getElementById("auth-setup-error");
+  const isSetup = Boolean(state.auth?.setup_required);
+
   if (gate) gate.classList.remove("hidden");
-  if (errEl) {
+  if (loginForm) loginForm.classList.toggle("hidden", isSetup);
+  if (setupForm) setupForm.classList.toggle("hidden", !isSetup);
+  if (forgotNote) forgotNote.classList.toggle("hidden", isSetup);
+  if (subtitleEl) {
+    subtitleEl.textContent = isSetup
+      ? "Complete initial admin setup to protect your portfolio"
+      : "Enter your credentials to unlock your portfolio";
+  }
+
+  const activeErrEl = isSetup ? setupErrEl : errEl;
+  const otherErrEl = isSetup ? errEl : setupErrEl;
+  if (otherErrEl) {
+    otherErrEl.textContent = "";
+    otherErrEl.classList.add("hidden");
+  }
+  if (activeErrEl) {
     if (message) {
-      errEl.textContent = message;
-      errEl.classList.remove("hidden");
+      activeErrEl.textContent = message;
+      activeErrEl.classList.remove("hidden");
     } else {
-      errEl.textContent = "";
-      errEl.classList.add("hidden");
+      activeErrEl.textContent = "";
+      activeErrEl.classList.add("hidden");
     }
   }
   syncBodyScrollLock();
-  setTimeout(() => document.getElementById("auth-username")?.focus({ preventScroll: true }), 40);
+  const focusId = isSetup ? "auth-setup-token" : "auth-username";
+  setTimeout(() => document.getElementById(focusId)?.focus({ preventScroll: true }), 40);
 }
 
 export function hideAuthGate() {
   document.body.classList.remove("auth-locked");
   const gate = document.getElementById("auth-gate");
   const errEl = document.getElementById("auth-error");
+  const setupErrEl = document.getElementById("auth-setup-error");
   const pwEl = document.getElementById("auth-password");
+  const spwEl = document.getElementById("auth-setup-password");
+  const spw2El = document.getElementById("auth-setup-password2");
+  const stokEl = document.getElementById("auth-setup-token");
   if (gate) gate.classList.add("hidden");
-  if (errEl) {
-    errEl.textContent = "";
-    errEl.classList.add("hidden");
+  for (const el of [errEl, setupErrEl]) {
+    if (el) {
+      el.textContent = "";
+      el.classList.add("hidden");
+    }
   }
   if (pwEl) pwEl.value = "";
+  if (spwEl) spwEl.value = "";
+  if (spw2El) spw2El.value = "";
+  if (stokEl) stokEl.value = "";
   syncBodyScrollLock();
 }
 
@@ -2082,6 +2146,63 @@ async function initShell() {
     };
   }
 
+  const setupForm = document.getElementById("auth-setup-form");
+  if (setupForm) {
+    setupForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const subBtn = document.getElementById("auth-setup-submit-btn");
+      const errEl = document.getElementById("auth-setup-error");
+      const token = document.getElementById("auth-setup-token").value.trim();
+      const username = document.getElementById("auth-setup-username").value.trim();
+      const displayName = document.getElementById("auth-setup-display").value.trim();
+      const pw = document.getElementById("auth-setup-password").value;
+      const pw2 = document.getElementById("auth-setup-password2").value;
+      if (errEl) errEl.classList.add("hidden");
+      if (pw.length < 8) {
+        if (errEl) {
+          errEl.textContent = "Password must be at least 8 characters.";
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      if (pw !== pw2) {
+        if (errEl) {
+          errEl.textContent = "Passwords do not match.";
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      subBtn.disabled = true;
+      subBtn.textContent = "Creating Admin…";
+      try {
+        const res = await apiFetch("/api/auth/setup", {
+          method: "POST",
+          body: {
+            username,
+            display_name: displayName,
+            password: pw,
+            setup_token: token,
+          },
+        });
+        state.auth = res.auth || { enabled: true, authenticated: true, setup_required: false };
+        updateAuthUI();
+        hideAuthGate();
+        refreshSyncStatus();
+        showToast("Primary admin created — your dashboard is now protected.", "success");
+        const h = location.hash.replace(/^#/, "").toLowerCase();
+        switchTab(resolveRoute(h) ? h : navMemory.lastCategory);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || "Initial setup failed.";
+          errEl.classList.remove("hidden");
+        }
+      } finally {
+        subBtn.disabled = false;
+        subBtn.textContent = "Create Admin & Unlock";
+      }
+    };
+  }
+
   const runTopbarSync = async (mode, triggerBtn) => {
     const syncBtns = [
       document.getElementById("btn-sync-all"),
@@ -2093,14 +2214,13 @@ async function initShell() {
     if (icon) icon.classList.add("spin");
     try {
       const res = await apiFetch("/api/sync", { method: "POST", body: { mode } });
-      const sfMsg = res?.results?.simplefin?.message || "";
-      const qMsg = res?.results?.market_data?.message || "";
-      showToast([sfMsg, qMsg].filter(Boolean).join("; ") || "Sync finished.", "success");
+      showSyncToast(res);
       await refreshSyncStatus();
       closeTopbarPopovers();
       await renderCurrentTab();
     } catch (err) {
       showToast(`Sync failed: ${err.message}`, "error");
+      await refreshSyncStatus();
     } finally {
       syncBtns.forEach((b) => { b.disabled = false; });
       if (icon) icon.classList.remove("spin");
@@ -2133,14 +2253,14 @@ async function initShell() {
   });
 
   window.addEventListener("hashchange", () => {
-    if (state.auth?.enabled && !state.auth?.authenticated) return;
+    if ((state.auth?.enabled || state.auth?.setup_required) && !state.auth?.authenticated) return;
     const h = location.hash.replace(/^#/, "").toLowerCase();
     const res = resolveRoute(h);
     if (res && (res.category !== state.category || res.tab !== state.tab)) switchTab(h);
   });
 
   await refreshAuthStatus();
-  if (state.auth?.enabled && !state.auth?.authenticated) {
+  if ((state.auth?.enabled || state.auth?.setup_required) && !state.auth?.authenticated) {
     const root = document.getElementById("view-root");
     if (root) root.innerHTML = "";
     showAuthGate("");

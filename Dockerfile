@@ -15,7 +15,12 @@ COPY config.py db.py app.py ./
 COPY services ./services
 COPY static ./static
 
-RUN mkdir -p /app/data
+RUN groupadd -g 1000 yieldengine \
+    && useradd -u 1000 -g 1000 -m -s /usr/sbin/nologin yieldengine \
+    && mkdir -p /app/data \
+    && chown -R yieldengine:yieldengine /app
+
+USER yieldengine
 
 EXPOSE 8420
 

@@ -12,6 +12,7 @@ import {
   openModal,
   refreshAuthStatus,
   showAuthGate,
+  showSyncToast,
   showToast,
   state,
   withPreservedFocus,
@@ -800,7 +801,7 @@ export async function renderConnections(root) {
               </div>`
         }
         <div class="breakdown-note" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
-          <strong>Remote Access &amp; HTTPS:</strong> When accessing outside your home network, put Yield Engine behind <strong>Tailscale Serve</strong>, <strong>Nginx Proxy Manager</strong>, or <strong>Cloudflare Tunnel</strong> so login cookies stay TLS-encrypted (<code>X-Forwarded-Proto: https</code> is trusted automatically).
+          <strong>Remote Access &amp; HTTPS:</strong> When accessing outside your home network, put Yield Engine behind <strong>Tailscale Serve</strong>, <strong>Nginx Proxy Manager</strong>, <strong>Caddy</strong>, or <strong>Cloudflare Tunnel</strong> so login cookies stay TLS-encrypted. Set <code>TRUSTED_PROXIES=&lt;proxy-ip-or-cidr&gt;</code> (for example your reverse proxy container IP) so <code>X-Forwarded-Proto: https</code> and client IPs are only trusted from that proxy.
         </div>
       </div>
 
@@ -899,16 +900,11 @@ export async function renderConnections(root) {
       syncBtn.textContent = "Syncing…";
       try {
         const res = await apiFetch("/api/sync", { method: "POST", body: { mode: "all" } });
-        const sfMsg = res?.results?.simplefin?.message || "";
-        const qMsg = res?.results?.market_data?.message || "";
-        showToast([sfMsg, qMsg].filter(Boolean).join("; "), "success");
+        showSyncToast(res);
         await reloadConn();
       } catch (err) {
         showToast(err.message, "error");
-        if (syncBtn.isConnected) {
-          syncBtn.disabled = false;
-          syncBtn.textContent = "Sync Now";
-        }
+        await reloadConn();
       }
     };
   }
@@ -919,14 +915,11 @@ export async function renderConnections(root) {
     btn.textContent = "Refreshing…";
     try {
       const res = await apiFetch("/api/sync", { method: "POST", body: { mode: "quotes" } });
-      showToast(res?.results?.market_data?.message || "Quotes updated.", "success");
+      showSyncToast(res, "Quotes updated.");
       await reloadConn();
     } catch (err) {
       showToast(err.message, "error");
-      if (btn.isConnected) {
-        btn.disabled = false;
-        btn.textContent = "Refresh Quotes";
-      }
+      await reloadConn();
     }
   };
   const topQuotesBtn = root.querySelector("#conn-quotes-btn");
@@ -969,7 +962,16 @@ export async function renderConnections(root) {
           method: "POST",
           body: { setup_token: root.querySelector("#sf-token-input").value, auto_sync: true },
         });
-        showToast(res?.sync?.results?.simplefin?.message || "SimpleFIN connected!", "success");
+        const syncStatus = String(res?.sync?.status || "").toLowerCase();
+        const syncMsg = res?.sync?.results?.simplefin?.message || res?.sync?.message || "";
+        if (syncStatus === "error" || syncStatus === "partial" || syncStatus === "warning") {
+          showToast(
+            `SimpleFIN connected, but initial sync reported an issue${syncMsg ? `: ${syncMsg}` : "."}`,
+            "warn"
+          );
+        } else {
+          showToast(syncMsg || "SimpleFIN connected!", "success");
+        }
         await reloadConn();
       } catch (err) {
         showToast(err.message, "error");
@@ -1040,14 +1042,11 @@ export async function renderConnections(root) {
       discoverBtn.textContent = "Discovering…";
       try {
         const res = await apiFetch("/api/sync", { method: "POST", body: { mode: "simplefin", discover_all: true } });
-        showToast(res?.results?.simplefin?.message || "Discovered SimpleFIN accounts.", "success");
+        showSyncToast(res, "Discovered SimpleFIN accounts.");
         await reloadConn();
       } catch (err) {
         showToast(err.message, "error");
-        if (discoverBtn.isConnected) {
-          discoverBtn.disabled = false;
-          discoverBtn.textContent = "Discover All Accounts";
-        }
+        await reloadConn();
       }
     };
   }
@@ -1553,7 +1552,7 @@ export async function renderConnections(root) {
       const fn = btn.dataset.bakRestore;
       openGlassSlideConfirm({
         title: "Restore Database Backup",
-        message: `Restore database from "${fn}"? A safety snapshot of your current database will be created automatically before restoring.`,
+        message: `Restore database from "${fn}"? A safety snapshot will be created first. Note: users, settings, and API keys revert to the snapshot, and all active sign-in sessions will be cleared.`,
         slideLabel: "Slide to restore",
         confirmLabel: "Restoring…",
         tone: "warn",
@@ -1564,6 +1563,12 @@ export async function renderConnections(root) {
             const res = await apiFetch(`/api/backups/${encodeURIComponent(fn)}/restore`, { method: "POST", body: {} });
             await refreshAuthStatus();
             showToast(`Restored ${fn} (safety backup: ${res.safety_backup})`, "success");
+            if ((state.auth?.enabled || state.auth?.setup_required) && !state.auth?.authenticated) {
+              const viewRoot = document.getElementById("view-root");
+              if (viewRoot) viewRoot.innerHTML = "";
+              showAuthGate("Database restored — please sign in again to continue.");
+              return;
+            }
             await reloadConn();
           } catch (err) {
             showToast(err.message, "error");

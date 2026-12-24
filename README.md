@@ -59,8 +59,12 @@ docker compose up -d --build
 Or run the pre-built image directly:
 
 ```bash
-docker run -d --name yield-engine -p 8420:8420 -v ./data:/app/data ghcr.io/haptiqblack/yield-engine:latest
+docker run -d --name yield-engine -p 127.0.0.1:8420:8420 -v ./data:/app/data ghcr.io/haptiqblack/yield-engine:latest
 ```
+
+For LAN or Unraid access, publish `-p 8420:8420` and set `AUTH_USERNAME` / `AUTH_PASSWORD` (or use the one-time `SETUP_TOKEN` printed in container logs on first boot to complete Initial Admin Setup in the UI).
+
+The Docker image runs as non-root (`UID 1000:1000`). If upgrading from an older root-owned `./data` bind mount, run `chown -R 1000:1000 ./data` once on the host—or on Unraid (`nobody:users`), set `user: "99:100"` in `docker-compose.yml` to match your `appdata` permissions.
 
 Mount `./data` to `/app/data` to persist `portfolio.db`, backups, and connection settings across container rebuilds.
 
@@ -94,12 +98,16 @@ Yield Engine can be configured via environment variables (for example in `docker
 | `HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Bind address for the HTTP/HTTPS server. |
 | `PORT` | `8420` | Listening port. |
 | `DATA_DIR` | `./data` (`/app/data` in Docker) | Directory for `portfolio.db` and automated snapshots. |
-| `TRUST_PROXY` | `auto` | Proxy header handling (`auto` trusts loopback/private IPs, `true`, or `false`). |
+| `TRUST_PROXY` | `false` | Fallback proxy header mode when `TRUSTED_PROXIES` is empty (`false` ignores proxy headers, `true` trusts all peers, `auto` trusts loopback only). |
+| `TRUSTED_PROXIES` | _(empty)_ | Comma-separated IP/CIDR allowlist of trusted reverse proxies (e.g. `127.0.0.1,172.17.0.1`). When set, allowlist trust is enabled automatically regardless of `TRUST_PROXY`. |
 | `FORCE_SECURE_COOKIE` | `false` | Set `true` if an HTTPS proxy does not forward `X-Forwarded-Proto: https`. |
 | `TLS_CERT_FILE` | _(empty)_ | Path to PEM certificate chain for direct TLS termination. |
 | `TLS_KEY_FILE` | _(empty)_ | Path to PEM private key for direct TLS termination. |
 | `AUTH_USERNAME` | _(empty)_ | Optional first-boot username to pre-seed the Access Lock. |
 | `AUTH_PASSWORD` | _(empty)_ | Optional first-boot password to pre-seed the Access Lock. |
+| `AUTH_SETUP_TOKEN` | _(empty)_ | Optional explicit setup token for first-boot UI setup on non-loopback binds (auto-generated and logged if unset). |
+| `ALLOW_UNAUTHENTICATED_REMOTE` | `false` | Escape hatch to allow unlocked access on non-loopback binds (not recommended). |
+| `SIMPLEFIN_ALLOWED_HOSTS` | `beta-bridge.simplefin.org,bridge.simplefin.org,.simplefin.org` | Comma-separated HTTPS hostnames/suffixes permitted for SimpleFIN claim and Access URLs. |
 
 ---
 
@@ -107,8 +115,8 @@ Yield Engine can be configured via environment variables (for example in `docker
 
 ### Access Lock
 
-- **Enable in the UI:** Go to **Connections → Security & Access Lock** (or click the padlock icon in the top bar) to configure a local username and password (`PBKDF2-SHA256`, `600,000` iterations, `HttpOnly` session cookies, and IP rate-limiting).
-- **Pre-seed via Environment:** Set `AUTH_USERNAME` and `AUTH_PASSWORD` on first boot (for example in `docker-compose.yml`).
+- **Enable in the UI:** On local loopback (`127.0.0.1`), go to **Connections → Security & Access Lock** (or click the padlock icon in the top bar) to configure a local username and password (`PBKDF2-SHA256`, `600,000` iterations, `HttpOnly` session cookies, and IP rate-limiting).
+- **First Boot on Docker / Unraid (non-loopback bind):** Anonymous access is blocked until an admin account exists. Either set `AUTH_USERNAME` and `AUTH_PASSWORD` before first boot, or paste the one-time `SETUP_TOKEN` printed in the container logs into the Initial Admin Setup screen.
 - **Password Recovery:** Stop the server and run `python app.py --reset-auth` on the host machine to clear the access lock without affecting portfolio data.
 
 ### HTTPS & Reverse Proxies
@@ -116,7 +124,7 @@ Yield Engine can be configured via environment variables (for example in `docker
 When exposing Yield Engine beyond localhost, always serve it over HTTPS so session cookies and tokens stay encrypted in transit:
 
 - **Tailscale Serve:** Run `tailscale serve --bg 8420` for a private `https://<machine>.<tailnet>.ts.net` endpoint with automatic TLS certificates and no open router ports.
-- **Reverse Proxy (Nginx Proxy Manager / Caddy / Cloudflare Tunnel):** Forward traffic to `http://<host-ip>:8420`. With `TRUST_PROXY=auto`, Yield Engine automatically honors `X-Forwarded-Proto: https`, client IPs, `Strict-Transport-Security`, and `Secure` cookies.
+- **Reverse Proxy (Nginx Proxy Manager / Caddy / Traefik / Cloudflare Tunnel):** Forward traffic to `http://<host-ip>:8420` and set `TRUSTED_PROXIES` to your reverse proxy's IP or CIDR (for example `127.0.0.1,172.17.0.1`, or `172.18.0.0/16` for a dedicated Docker proxy network). Setting `TRUSTED_PROXIES` enables allowlist proxy trust automatically—even with `TRUST_PROXY=false`—so Yield Engine only honors `X-Forwarded-Proto: https`, `Strict-Transport-Security`, `Secure` cookies, and client IPs from allowlisted proxies.
 - **Direct TLS:** Set `TLS_CERT_FILE` and `TLS_KEY_FILE` to terminate TLS directly in Python.
 
 ---

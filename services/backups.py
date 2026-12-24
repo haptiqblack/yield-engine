@@ -225,14 +225,22 @@ def restore_backup(filename: str) -> dict[str, Any]:
             src_conn.close()
 
     db.init_db()
+    with db._DB_LOCK, db.get_conn() as conn:
+        cur = conn.execute("DELETE FROM auth_sessions")
+        sessions_cleared = int(cur.rowcount or 0)
     db.log_sync_event(
         "backup",
         "info",
-        f"Restored database from {src_path.name} (safety snapshot: {safety['filename']})",
-        details={"restored": src_path.name, "safety_backup": safety["filename"]},
+        f"Restored database from {src_path.name} (safety snapshot: {safety['filename']}; cleared {sessions_cleared} session(s))",
+        details={
+            "restored": src_path.name,
+            "safety_backup": safety["filename"],
+            "sessions_cleared": sessions_cleared,
+        },
     )
     return {
         "ok": True,
         "restored": src_path.name,
         "safety_backup": safety["filename"],
+        "sessions_cleared": sessions_cleared,
     }

@@ -22,14 +22,68 @@ PBKDF2_ITERATIONS = 600_000
 SESSION_TTL_DAYS = 30
 SESSION_SHORT_HOURS = 12
 MAX_FAILED_ATTEMPTS = 5
-RATE_WINDOW_SECONDS = 60
+MAX_USER_FAILED_ATTEMPTS = 10
+MAX_IP_FAILED_ATTEMPTS = 15
+RATE_WINDOW_SECONDS = 300
+BASE_COOLDOWN_SECONDS = 60
+MAX_COOLDOWN_SECONDS = 900
+MAX_RATE_TRACKED_KEYS = 2000
 
 VALID_ROLES = ("admin", "readonly")
 MAX_AVATAR_BYTES = 256 * 1024
 _AVATAR_RE = re.compile(r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$")
 
 _RATE_LOCK = threading.Lock()
-_FAILED_BY_IP: dict[str, list[float]] = {}
+_RATE_BUCKETS: dict[str, dict[str, Any]] = {}
+_SETUP_TOKEN: str | None = None
+
+
+def is_remote_setup_required() -> bool:
+    """Return True when bound to a non-loopback host with Access Lock still off."""
+    if is_auth_enabled():
+        return False
+    if config.is_loopback_host():
+        return False
+    if config.ALLOW_UNAUTHENTICATED_REMOTE:
+        return False
+    return True
+
+
+def requires_setup_token() -> bool:
+    """Return True when /api/auth/setup must validate a one-time setup token."""
+    return is_remote_setup_required()
+
+
+def ensure_setup_token_if_needed() -> str | None:
+    """Return the active setup token when remote setup is required, generating one if needed."""
+    global _SETUP_TOKEN
+    if not requires_setup_token():
+        with _RATE_LOCK:
+            _SETUP_TOKEN = None
+        return None
+    with _RATE_LOCK:
+        if config.AUTH_SETUP_TOKEN:
+            _SETUP_TOKEN = config.AUTH_SETUP_TOKEN
+        elif not _SETUP_TOKEN:
+            _SETUP_TOKEN = secrets.token_urlsafe(24)
+        return _SETUP_TOKEN
+
+
+def verify_setup_token(candidate: str | None) -> bool:
+    """Verify candidate against the active setup token in constant time."""
+    if not requires_setup_token():
+        return True
+    active = ensure_setup_token_if_needed()
+    if not active:
+        return False
+    return hmac.compare_digest(active, (candidate or "").strip())
+
+
+def clear_setup_token() -> None:
+    """Clear any active setup token once initial admin setup completes."""
+    global _SETUP_TOKEN
+    with _RATE_LOCK:
+        _SETUP_TOKEN = None
 
 
 class RateLimitError(Exception):
@@ -347,9 +401,24 @@ def count_active_sessions(user_id: int | None = None) -> int:
 def get_auth_status(raw_token: str | None) -> dict[str, Any]:
     """Return non-sensitive auth state for UI shell initialization and security panel."""
     if not is_auth_enabled():
+        if is_remote_setup_required():
+            return {
+                "enabled": False,
+                "authenticated": False,
+                "setup_required": True,
+                "setup_token_required": True,
+                "user_id": None,
+                "username": None,
+                "display_name": "",
+                "role": None,
+                "avatar_data": "",
+                "active_sessions": 0,
+            }
         return {
             "enabled": False,
             "authenticated": True,
+            "setup_required": False,
+            "setup_token_required": False,
             "user_id": None,
             "username": None,
             "display_name": "",
@@ -362,6 +431,8 @@ def get_auth_status(raw_token: str | None) -> dict[str, Any]:
         return {
             "enabled": True,
             "authenticated": False,
+            "setup_required": False,
+            "setup_token_required": False,
             "user_id": None,
             "username": None,
             "display_name": "",
@@ -372,6 +443,8 @@ def get_auth_status(raw_token: str | None) -> dict[str, Any]:
     return {
         "enabled": True,
         "authenticated": True,
+        "setup_required": False,
+        "setup_token_required": False,
         "user_id": sess["user_id"],
         "username": sess["username"],
         "display_name": sess["display_name"] or "",
@@ -381,43 +454,102 @@ def get_auth_status(raw_token: str | None) -> dict[str, Any]:
     }
 
 
-def _prune_attempts(ip: str, now_ts: float) -> list[float]:
+def _norm_rate_user(username: str | None) -> str:
+    return (username or "").strip().lower()[:64]
+
+
+def _bucket_remaining(key: str, now_ts: float) -> int:
+    rec = _RATE_BUCKETS.get(key)
+    if not rec:
+        return 0
     cutoff = now_ts - RATE_WINDOW_SECONDS
-    recent = [t for t in _FAILED_BY_IP.get(ip, []) if t > cutoff]
-    if recent:
-        _FAILED_BY_IP[ip] = recent
-    else:
-        _FAILED_BY_IP.pop(ip, None)
-    return recent
+    recent = [t for t in rec["failures"] if t > cutoff]
+    rec["failures"] = recent
+    locked_until = float(rec["locked_until"] or 0.0)
+    if locked_until > now_ts:
+        return max(1, int(locked_until - now_ts + 1))
+    last_seen = float(rec["last_seen"] or 0.0)
+    if not recent and (now_ts - last_seen) >= (RATE_WINDOW_SECONDS * 2):
+        _RATE_BUCKETS.pop(key, None)
+    return 0
 
 
-def check_rate_limit(ip: str) -> int:
+def _evict_rate_buckets(now_ts: float) -> None:
+    if len(_RATE_BUCKETS) <= MAX_RATE_TRACKED_KEYS:
+        return
+    for key in list(_RATE_BUCKETS.keys()):
+        _bucket_remaining(key, now_ts)
+    if len(_RATE_BUCKETS) <= MAX_RATE_TRACKED_KEYS:
+        return
+    overflow = len(_RATE_BUCKETS) - MAX_RATE_TRACKED_KEYS
+    oldest_keys = sorted(
+        _RATE_BUCKETS.keys(),
+        key=lambda k: (float(_RATE_BUCKETS[k]["locked_until"] or 0.0), float(_RATE_BUCKETS[k]["last_seen"] or 0.0)),
+    )
+    for key in oldest_keys[:overflow]:
+        _RATE_BUCKETS.pop(key, None)
+
+
+def _record_bucket_failure(key: str, threshold: int, now_ts: float) -> None:
+    _bucket_remaining(key, now_ts)
+    rec = _RATE_BUCKETS.get(key)
+    if rec is None:
+        rec = {"failures": [], "strikes": 0, "locked_until": 0.0, "last_seen": now_ts}
+        _RATE_BUCKETS[key] = rec
+    rec["failures"].append(now_ts)
+    rec["last_seen"] = now_ts
+    if len(rec["failures"]) >= threshold:
+        rec["strikes"] = int(rec["strikes"]) + 1
+        cooldown = min(MAX_COOLDOWN_SECONDS, BASE_COOLDOWN_SECONDS * (2 ** (rec["strikes"] - 1)))
+        rec["locked_until"] = now_ts + cooldown
+        rec["failures"] = []
+    _evict_rate_buckets(now_ts)
+
+
+def check_rate_limit(ip: str, username: str | None = None) -> int:
     """Return seconds remaining in cooldown window if throttled, else 0."""
     now_ts = time.monotonic()
+    norm_ip = (ip or "unknown").strip()[:128]
+    uname = _norm_rate_user(username)
+    keys = [f"ip:{norm_ip}"]
+    if uname:
+        keys.append(f"pair:{norm_ip}:{uname}")
+        keys.append(f"user:{uname}")
+    else:
+        keys.append(f"setup:{norm_ip}")
     with _RATE_LOCK:
-        recent = _prune_attempts(ip, now_ts)
-        if len(recent) >= MAX_FAILED_ATTEMPTS:
-            oldest = recent[0]
-            return max(1, int(RATE_WINDOW_SECONDS - (now_ts - oldest) + 1))
-        return 0
+        return max((_bucket_remaining(k, now_ts) for k in keys), default=0)
 
 
-def record_failed_attempt(ip: str) -> None:
+def record_failed_attempt(ip: str, username: str | None = None) -> None:
     now_ts = time.monotonic()
+    norm_ip = (ip or "unknown").strip()[:128]
+    uname = _norm_rate_user(username)
     with _RATE_LOCK:
-        recent = _prune_attempts(ip, now_ts)
-        recent.append(now_ts)
-        _FAILED_BY_IP[ip] = recent
+        if uname:
+            _record_bucket_failure(f"pair:{norm_ip}:{uname}", MAX_FAILED_ATTEMPTS, now_ts)
+            _record_bucket_failure(f"user:{uname}", MAX_USER_FAILED_ATTEMPTS, now_ts)
+            _record_bucket_failure(f"ip:{norm_ip}", MAX_IP_FAILED_ATTEMPTS, now_ts)
+        else:
+            _record_bucket_failure(f"setup:{norm_ip}", MAX_FAILED_ATTEMPTS, now_ts)
+            _record_bucket_failure(f"ip:{norm_ip}", MAX_IP_FAILED_ATTEMPTS, now_ts)
 
 
-def clear_failed_attempts(ip: str) -> None:
+def clear_failed_attempts(ip: str, username: str | None = None) -> None:
+    norm_ip = (ip or "unknown").strip()[:128]
+    uname = _norm_rate_user(username)
     with _RATE_LOCK:
-        _FAILED_BY_IP.pop(ip, None)
+        if uname:
+            _RATE_BUCKETS.pop(f"pair:{norm_ip}:{uname}", None)
+            _RATE_BUCKETS.pop(f"user:{uname}", None)
+        else:
+            _RATE_BUCKETS.pop(f"setup:{norm_ip}", None)
+            _RATE_BUCKETS.pop(f"ip:{norm_ip}", None)
 
 
 def reset_rate_limits() -> None:
     with _RATE_LOCK:
-        _FAILED_BY_IP.clear()
+        _RATE_BUCKETS.clear()
 
 
 def setup_auth(
@@ -425,10 +557,29 @@ def setup_auth(
     password: str,
     display_name: str = "",
     avatar_data: str = "",
+    *,
+    setup_token: str | None = None,
+    client_ip: str | None = None,
+    bypass_setup_token: bool = False,
 ) -> dict[str, Any]:
     """Enable access lock with the primary admin user (refuses if already enabled)."""
+    if client_ip:
+        retry_after = check_rate_limit(client_ip)
+        if retry_after > 0:
+            raise RateLimitError(
+                f"Too many failed attempts. Try again in {retry_after}s.",
+                retry_after=retry_after,
+            )
     if is_auth_enabled():
         raise PermissionError("Access lock is already enabled.")
+    if not bypass_setup_token and requires_setup_token():
+        ensure_setup_token_if_needed()
+        if not verify_setup_token(setup_token):
+            if client_ip:
+                record_failed_attempt(client_ip)
+            raise PermissionError(
+                "Valid setup token required. Check container/server logs for SETUP_TOKEN or set AUTH_USERNAME and AUTH_PASSWORD."
+            )
     clean_user = _validate_username(username)
     pw_hash = hash_password(password)
     clean_display = _validate_display_name(display_name)
@@ -450,12 +601,15 @@ def setup_auth(
         _upsert_setting(conn, "auth_username", "")
         _upsert_setting(conn, "auth_password_hash", "")
         row = conn.execute("SELECT * FROM auth_users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    clear_setup_token()
+    if client_ip:
+        clear_failed_attempts(client_ip)
     return _sanitize_user_row(row, active_sessions=0)
 
 
 def authenticate(username: str, password: str, ip: str) -> dict[str, Any] | None:
     """Authenticate username/password against auth_users; returns sanitized user dict or None."""
-    retry_after = check_rate_limit(ip)
+    retry_after = check_rate_limit(ip, username)
     if retry_after > 0:
         raise RateLimitError(
             f"Too many failed login attempts. Try again in {retry_after}s.",
@@ -475,13 +629,13 @@ def authenticate(username: str, password: str, ip: str) -> dict[str, Any] | None
     if row:
         pw_ok = verify_password(password or "", row["password_hash"] or "")
         if pw_ok:
-            clear_failed_attempts(ip)
+            clear_failed_attempts(ip, username)
             return _sanitize_user_row(row)
     else:
         # Constant-time dummy check so unknown usernames don't short-circuit visibly faster
         hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"), b"dummy-salt-00000", PBKDF2_ITERATIONS)
 
-    record_failed_attempt(ip)
+    record_failed_attempt(ip, username)
     return None
 
 
@@ -763,10 +917,22 @@ def bootstrap_auth_from_env() -> bool:
     migrate_legacy_auth_if_needed()
     env_user = (os.environ.get("AUTH_USERNAME") or "").strip()
     env_pw = os.environ.get("AUTH_PASSWORD") or ""
-    if not env_user or not env_pw:
-        return False
-    if is_auth_enabled():
-        return False
-    user = setup_auth(env_user, env_pw)
-    print(f"[Auth] Initialized access lock from environment for user '{user['username']}'", flush=True)
-    return True
+    if env_user and env_pw and not is_auth_enabled():
+        user = setup_auth(env_user, env_pw, bypass_setup_token=True)
+        print(f"[Auth] Initialized access lock from environment for user '{user['username']}'", flush=True)
+        return True
+    if is_remote_setup_required():
+        tok = ensure_setup_token_if_needed()
+        print(
+            "\n"
+            "========================================================================\n"
+            "[Auth] Access Lock is NOT configured on a non-loopback bind "
+            f"({config.HOST}:{config.PORT}).\n"
+            "[Auth] Anonymous access is BLOCKED until an admin account is created.\n"
+            "[Auth] Option 1: Set AUTH_USERNAME and AUTH_PASSWORD env vars and restart.\n"
+            "[Auth] Option 2: Complete Initial Admin Setup in the UI using:\n"
+            f"       SETUP_TOKEN={tok}\n"
+            "========================================================================\n",
+            flush=True,
+        )
+    return False

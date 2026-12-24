@@ -35,28 +35,72 @@ def run_sync(
 ) -> dict[str, Any]:
     """Run SimpleFIN and/or Yahoo Finance sync serialized via lock."""
     if not _SYNC_LOCK.acquire(blocking=False):
-        return {"status": "busy", "message": "A sync is already running."}
+        return {"status": "busy", "ok": False, "message": "A sync is already running."}
     try:
         results: dict[str, Any] = {"mode": mode}
         if mode in ("all", "simplefin"):
+            backup_failed = False
             try:
                 bak = backups.ensure_daily_backup()
                 if bak:
                     results["backup"] = bak
             except Exception as exc:
-                db.log_sync_event("backup", "warning", f"Pre-sync backup skipped: {exc}")
-            try:
-                results["simplefin"] = sync_simplefin(discover_all=discover_all)
-            except Exception as exc:
-                db.log_sync_event("simplefin", "error", str(exc))
-                results["simplefin"] = {"status": "error", "message": str(exc)}
+                backup_failed = True
+                msg = f"Pre-sync backup failed; skipped SimpleFIN sync: {exc}"
+                db.log_sync_event("backup", "error", msg)
+                results["backup"] = {"status": "error", "message": msg}
+                results["simplefin"] = {"status": "error", "message": msg}
+            if not backup_failed:
+                try:
+                    results["simplefin"] = sync_simplefin(discover_all=discover_all)
+                except Exception as exc:
+                    db.log_sync_event("simplefin", "error", str(exc))
+                    results["simplefin"] = {"status": "error", "message": str(exc)}
         if mode in ("all", "quotes"):
             try:
                 results["market_data"] = refresh_all_market_data(fast=quotes_fast, quiet_log=quiet_log)
             except Exception as exc:
                 db.log_sync_event("market_data", "error", str(exc))
                 results["market_data"] = {"status": "error", "message": str(exc)}
-        return {"status": "ok", "results": results}
+
+        stage_keys = ("backup", "simplefin", "market_data")
+        has_error = any(
+            isinstance(results.get(k), dict) and results[k].get("status") == "error"
+            for k in stage_keys
+        )
+        has_warning = any(
+            isinstance(results.get(k), dict) and results[k].get("status") == "warning"
+            for k in ("simplefin", "market_data")
+        )
+        succeeded_any = any(
+            isinstance(results.get(k), dict) and results[k].get("status") in ("success", "warning")
+            for k in ("simplefin", "market_data")
+        )
+        if has_error:
+            overall = "partial" if succeeded_any else "error"
+        elif has_warning:
+            overall = "warning"
+        else:
+            overall = "ok"
+
+        messages: list[str] = []
+        for k in ("simplefin", "market_data"):
+            stage = results.get(k)
+            if isinstance(stage, dict):
+                m = str(stage.get("message") or "").strip()
+                if m and m not in messages:
+                    messages.append(m)
+        if not messages:
+            bak_stage = results.get("backup")
+            if isinstance(bak_stage, dict) and bak_stage.get("message"):
+                messages.append(str(bak_stage["message"]).strip())
+
+        return {
+            "status": overall,
+            "ok": overall == "ok",
+            "message": "; ".join(messages),
+            "results": results,
+        }
     finally:
         _SYNC_LOCK.release()
 

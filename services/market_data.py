@@ -71,25 +71,22 @@ def fetch_yahoo_monthly_closes(symbol: str, range_str: str = "5y") -> dict[str, 
         except Exception:
             continue
 
-    if not data:
-        return {}
-    result_list = (data.get("chart") or {}).get("result") or []
-    if not result_list:
-        return {}
-    res = result_list[0]
-    timestamps = res.get("timestamp") or []
-    closes_raw = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     closes: dict[str, float] = {}
-    for ts, c in zip(timestamps, closes_raw):
-        if c is None or ts is None:
-            continue
-        try:
-            mk = _yahoo_bar_to_et_date(int(ts)).strftime("%Y-%m")
-            val = float(c)
-            if val > 0:
-                closes[mk] = round(val, 4)
-        except Exception:
-            continue
+    result_list = ((data.get("chart") or {}).get("result") or []) if data else []
+    if result_list:
+        res = result_list[0]
+        timestamps = res.get("timestamp") or []
+        closes_raw = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+        for ts, c in zip(timestamps, closes_raw):
+            if c is None or ts is None:
+                continue
+            try:
+                mk = _yahoo_bar_to_et_date(int(ts)).strftime("%Y-%m")
+                val = float(c)
+                if val > 0:
+                    closes[mk] = round(val, 4)
+            except Exception:
+                continue
     if not closes:
         t_map = fetch_tiingo_monthly_closes(symbol, years=5)
         closes = {mk: v["close"] for mk, v in t_map.items() if v.get("close", 0) > 0}
@@ -642,31 +639,34 @@ def refresh_all_market_data(
             )
 
         # Recalculate account gross_value & net_equity while preserving margin_used / available_cash
-        accounts = conn.execute("SELECT id, margin_used, available_cash FROM accounts WHERE is_active = 1").fetchall()
-        for acct in accounts:
-            row_sum = conn.execute(
-                "SELECT COALESCE(SUM(market_value), 0) AS gv FROM positions WHERE account_id = ? AND shares > 0",
-                (acct["id"],),
-            ).fetchone()
-            gross_val = round(float(row_sum["gv"] or 0.0), 2)
-            margin_used = float(acct["margin_used"] or 0.0)
-            avail_cash = float(acct["available_cash"] or 0.0)
-            net_eq = round(gross_val - margin_used + avail_cash, 2)
-            eq_pct = round((net_eq / gross_val * 100.0) if gross_val > 0 else 100.0, 2)
-            conn.execute(
-                "UPDATE accounts SET gross_value = ?, net_equity = ?, last_synced_at = ? WHERE id = ?",
-                (gross_val, net_eq, now_iso, acct["id"]),
-            )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO portfolio_snapshots(
-                    account_id, date, gross_value, net_equity, margin_used, available_cash, equity_pct, source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'sync')
-                """,
-                (acct["id"], today_et, gross_val, net_eq, margin_used, avail_cash, eq_pct),
-            )
+        # Only update sync timestamps and snapshots when at least one quote actually refreshed.
+        if results:
+            accounts = conn.execute("SELECT id, margin_used, available_cash FROM accounts WHERE is_active = 1").fetchall()
+            for acct in accounts:
+                row_sum = conn.execute(
+                    "SELECT COALESCE(SUM(market_value), 0) AS gv FROM positions WHERE account_id = ? AND shares > 0",
+                    (acct["id"],),
+                ).fetchone()
+                gross_val = round(float(row_sum["gv"] or 0.0), 2)
+                margin_used = float(acct["margin_used"] or 0.0)
+                avail_cash = float(acct["available_cash"] or 0.0)
+                net_eq = round(gross_val - margin_used + avail_cash, 2)
+                eq_pct = round((net_eq / gross_val * 100.0) if gross_val > 0 else 100.0, 2)
+                conn.execute(
+                    "UPDATE accounts SET gross_value = ?, net_equity = ?, last_synced_at = ? WHERE id = ?",
+                    (gross_val, net_eq, now_iso, acct["id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO portfolio_snapshots(
+                        account_id, date, gross_value, net_equity, margin_used, available_cash, equity_pct, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'sync')
+                    """,
+                    (acct["id"], today_et, gross_val, net_eq, margin_used, avail_cash, eq_pct),
+                )
 
-    db.set_setting("last_market_sync_at", now_iso)
+    if results:
+        db.set_setting("last_market_sync_at", now_iso)
     duration_ms = int((time.monotonic() - t0) * 1000)
     status = "success" if not failed else ("warning" if results else "error")
     mode_lbl = "extended/intraday quotes" if fast else "quotes & dividends"

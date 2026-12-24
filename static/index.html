@@ -338,11 +338,11 @@
         </button>
         <div>
           <h2 id="auth-gate-title" style="margin:0; font-size:20px;">Yield Engine</h2>
-          <p class="page-subtitle" style="margin:4px 0 0;">Enter your credentials to unlock your portfolio</p>
+          <p id="auth-gate-subtitle" class="page-subtitle" style="margin:4px 0 0;">Enter your credentials to unlock your portfolio</p>
         </div>
       </div>
 
-      <form id="auth-login-form" style="display:flex; flex-direction:column; gap:12px;">
+      <form id="auth-login-form" class="auth-form">
         <div class="form-field">
           <label for="auth-username">Username</label>
           <input type="text" id="auth-username" autocomplete="username" placeholder="Username" required />
@@ -362,7 +362,35 @@
         <button type="submit" id="auth-submit-btn" class="btn btn-primary" style="width:100%; justify-content:center; padding:10px 14px;">Sign In</button>
       </form>
 
-      <div class="breakdown-note" style="text-align:center; padding-top:8px; border-top:1px solid var(--border);">
+      <form id="auth-setup-form" class="auth-form hidden">
+        <div class="breakdown-note" style="padding:10px 12px; border-radius:8px; background:var(--bg); border:1px solid var(--border);">
+          Paste the one-time <code>SETUP_TOKEN</code> printed in your server or Docker/Unraid container logs, or set <code>AUTH_USERNAME</code> and <code>AUTH_PASSWORD</code> env vars and restart.
+        </div>
+        <div class="form-field">
+          <label for="auth-setup-token">Setup Token</label>
+          <input type="text" id="auth-setup-token" autocomplete="off" placeholder="Paste SETUP_TOKEN from logs" required />
+        </div>
+        <div class="form-field">
+          <label for="auth-setup-username">Primary Username (no spaces)</label>
+          <input type="text" id="auth-setup-username" autocomplete="username" placeholder="e.g. admin" minlength="2" maxlength="40" required />
+        </div>
+        <div class="form-field">
+          <label for="auth-setup-display">Display Name (optional)</label>
+          <input type="text" id="auth-setup-display" placeholder="e.g. Portfolio Owner" maxlength="60" />
+        </div>
+        <div class="form-field">
+          <label for="auth-setup-password">Password (min 8 characters)</label>
+          <input type="password" id="auth-setup-password" autocomplete="new-password" placeholder="At least 8 characters" minlength="8" required />
+        </div>
+        <div class="form-field">
+          <label for="auth-setup-password2">Confirm Password</label>
+          <input type="password" id="auth-setup-password2" autocomplete="new-password" placeholder="Re-enter password" minlength="8" required />
+        </div>
+        <div id="auth-setup-error" class="auth-error hidden"></div>
+        <button type="submit" id="auth-setup-submit-btn" class="btn btn-primary" style="width:100%; justify-content:center; padding:10px 14px;">Create Admin &amp; Unlock</button>
+      </form>
+
+      <div id="auth-forgot-note" class="breakdown-note auth-forgot-note" style="text-align:center; padding-top:8px; border-top:1px solid var(--border);">
         Forgot password? Run <code>python app.py --reset-auth</code> on the host machine.
       </div>
     </div>
